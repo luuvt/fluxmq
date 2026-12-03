@@ -658,31 +658,43 @@ func (c *Connection) handleMethodFrame(frame *codec.Frame) error {
 }
 
 func (c *Connection) handleChannelOpen(chID uint16) error {
+	if refusal := c.openChannel(chID); refusal != "" {
+		return c.sendConnectionClose(codec.ChannelError, refusal, 0, 0)
+	}
+	return c.writeMethod(chID, &codec.ChannelOpenOk{})
+}
+
+// openChannel registers a channel, or reports why it cannot be opened. The
+// reply is left to the caller: a peer that has stopped reading blocks the
+// write, and holding channelsMu across it would block publishers and the admin
+// inventory with it.
+func (c *Connection) openChannel(chID uint16) (refusal string) {
 	c.channelsMu.Lock()
 	defer c.channelsMu.Unlock()
 
 	if chID == 0 || chID > c.channelMax {
-		return c.sendConnectionClose(codec.ChannelError,
-			fmt.Sprintf("channel %d exceeds negotiated channel maximum %d", chID, c.channelMax), 0, 0)
+		return fmt.Sprintf("channel %d exceeds negotiated channel maximum %d", chID, c.channelMax)
 	}
 	if uint16(len(c.channels)) >= c.channelMax {
-		return c.sendConnectionClose(codec.ChannelError, "channel limit exceeded", 0, 0)
+		return "channel limit exceeded"
 	}
-
 	if _, exists := c.channels[chID]; exists {
-		return c.sendConnectionClose(codec.ChannelError,
-			fmt.Sprintf("channel %d already open", chID), 0, 0)
+		return fmt.Sprintf("channel %d already open", chID)
 	}
 
-	ch := newChannel(c, chID)
-	c.channels[chID] = ch
+	c.channels[chID] = newChannel(c, chID)
 	c.broker.stats.IncrementChannels()
-
-	openOk := &codec.ChannelOpenOk{}
-	return c.writeMethod(chID, openOk)
+	return ""
 }
 
-func (c *Connection) closeChannel(chID uint16) {
+// closeChannel retires a channel, sends reply if there is one, and frees its ID
+// for reuse. The channel stops writing before the reply goes out, because the
+// client may reuse the ID as soon as it has the reply.
+func (c *Connection) closeChannel(chID uint16, reply *codec.Frame) {
+	if ch := c.getChannel(chID); ch != nil {
+		c.retireChannel(ch, reply)
+	}
+
 	c.channelsMu.Lock()
 	ch, exists := c.channels[chID]
 	delete(c.channels, chID)
@@ -692,6 +704,16 @@ func (c *Connection) closeChannel(chID uint16) {
 		ch.cleanup()
 		c.broker.stats.DecrementChannels()
 	}
+}
+
+// retireChannel marks ch closed under writeMu, so that writeChannelFrames writes
+// nothing for it afterwards.
+func (c *Connection) retireChannel(ch *Channel, reply *codec.Frame) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	ch.closed.Store(true)
+	c.writeFramesLocked(reply) //nolint:errcheck // best-effort reply during channel close
 }
 
 func (c *Connection) getChannel(chID uint16) *Channel {
@@ -707,12 +729,20 @@ func (c *Connection) deliverMessage(topic string, payload []byte, props map[stri
 	if c.closed.Load() {
 		return fmt.Errorf("%w: connection closing", corebroker.ErrClientNotConnected)
 	}
+
+	// Delivery writes to the socket, so it runs on a copy. The array keeps the
+	// copy off the heap for connections with a usual number of channels.
+	var inline [8]*Channel
+	channels := inline[:0]
 	c.channelsMu.RLock()
-	defer c.channelsMu.RUnlock()
+	for _, ch := range c.channels {
+		channels = append(channels, ch)
+	}
+	c.channelsMu.RUnlock()
 
 	delivered := false
 	var sendErr error
-	for _, ch := range c.channels {
+	for _, ch := range channels {
 		ok, err := ch.deliverMessage(topic, payload, props)
 		delivered = delivered || ok
 		if err != nil {
@@ -778,6 +808,25 @@ func (c *Connection) writeFrames(frames ...*codec.Frame) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
+	return c.writeFramesLocked(frames...)
+}
+
+// writeChannelFrames writes frames originated by the broker, rather than in
+// reply to the client, or returns errChannelClosed if ch is closed. The check
+// shares writeMu with the write and with retireChannel: the sender runs outside
+// the read loop, so the channel may be closed and its ID reused at any point
+// before the write.
+func (c *Connection) writeChannelFrames(ch *Channel, frames ...*codec.Frame) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	if ch.closed.Load() || ch.serverClosing.Load() {
+		return errChannelClosed
+	}
+	return c.writeFramesLocked(frames...)
+}
+
+func (c *Connection) writeFramesLocked(frames ...*codec.Frame) error {
 	for _, frame := range frames {
 		if frame == nil {
 			continue

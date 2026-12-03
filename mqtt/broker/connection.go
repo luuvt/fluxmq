@@ -21,6 +21,11 @@ type cancelOnCloseConnection struct {
 	cancel context.CancelFunc
 }
 
+// Transport preserves the listener identity through the lifetime wrapper.
+func (c *cancelOnCloseConnection) Transport() core.Transport {
+	return core.TransportOf(c.Connection)
+}
+
 func (c *cancelOnCloseConnection) Close() error {
 	c.cancel()
 	return c.Connection.Close()
