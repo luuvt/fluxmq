@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/absmach/fluxmq/message"
+	core "github.com/absmach/fluxmq/mqtt"
 	"github.com/absmach/fluxmq/mqtt/session"
 	"github.com/absmach/fluxmq/storage"
 )
@@ -36,6 +37,7 @@ type SessionSubscription struct {
 
 // SessionSnapshot is a point-in-time session view for management APIs.
 type SessionSnapshot struct {
+	Transport         string
 	ClientID          string
 	ExternalID        string
 	State             string
@@ -204,6 +206,10 @@ func (b *Broker) collectSessionListEntries() ([]sessionListEntry, error) {
 
 func (b *Broker) snapshotFromLiveSession(s *session.Session) (*SessionSnapshot, error) {
 	info := s.Info()
+	transport := ""
+	if conn := s.Conn(); conn != nil {
+		transport = string(core.TransportOf(conn))
+	}
 	subs, err := b.subscriptionsForClient(s.ID, s)
 	if err != nil {
 		return nil, err
@@ -211,6 +217,7 @@ func (b *Broker) snapshotFromLiveSession(s *session.Session) (*SessionSnapshot, 
 
 	return &SessionSnapshot{
 		ClientID:          s.ID,
+		Transport:         transport,
 		ExternalID:        s.ExternalID,
 		State:             s.State().String(),
 		Connected:         s.IsConnected(),

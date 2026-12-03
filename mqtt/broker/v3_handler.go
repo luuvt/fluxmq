@@ -319,7 +319,7 @@ func (h *v3Handler) HandlePublish(s *connCtx, pkt packets.ControlPacket) error {
 	switch qos {
 	case 0:
 		msg := newMQTTEnvelope(topic, payload, s.ID, sourceExternalID, qos, retain, props)
-		err := h.broker.Publish(readLoopContext, msg)
+		err := h.broker.publishFromClient(s.ingress, msg)
 		h.broker.telemetry.logger.Debug(
 			"v3_publish_complete",
 			slog.String("client_id", s.ID),
@@ -330,7 +330,7 @@ func (h *v3Handler) HandlePublish(s *connCtx, pkt packets.ControlPacket) error {
 
 	case 1:
 		msg := newMQTTEnvelope(topic, payload, s.ID, sourceExternalID, qos, retain, props)
-		if err := h.broker.Publish(readLoopContext, msg); err != nil {
+		if err := h.broker.publishFromClient(s.ingress, msg); err != nil {
 			return err
 		}
 		h.broker.telemetry.logger.Debug(
@@ -348,7 +348,11 @@ func (h *v3Handler) HandlePublish(s *connCtx, pkt packets.ControlPacket) error {
 		storeMsg := newMQTTEnvelope(topic, payload, s.ID, sourceExternalID, qos, retain, props)
 		storeMsg.BrokerMeta.Delivery.PacketID = packetID
 		accepted, err := s.AddInbound(packetID, storeMsg)
-		if !accepted {
+		if accepted {
+			// Counted here, not at PUBREL, which may be repeated or may arrive
+			// on a later connection over another transport.
+			h.broker.telemetry.stats.recordIngress(s.ingress, len(payload))
+		} else {
 			message.Release(storeMsg)
 		}
 		if err != nil {

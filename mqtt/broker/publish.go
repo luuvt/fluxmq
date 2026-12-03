@@ -34,6 +34,7 @@ func (b *Broker) Publish(ctx context.Context, msg *message.Envelope) error {
 	b.telemetry.stats.IncrementPublishReceived()
 
 	payloadLen := len(msg.PayloadBytes())
+	b.recordBridgeIngress(msg.BrokerMeta.Source.Protocol, payloadLen)
 	b.telemetry.stats.AddBytesReceived(uint64(payloadLen))
 
 	// Record metrics

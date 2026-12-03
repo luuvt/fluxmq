@@ -6,15 +6,15 @@ require (
 	connectrpc.com/connect v1.21.1
 	github.com/Azure/go-amqp v1.7.0
 	github.com/dgraph-io/badger/v4 v4.9.6
-	github.com/eclipse/paho.mqtt.golang v1.5.1
+	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/hashicorp/go-hclog v1.6.3
 	github.com/hashicorp/raft v1.8.0
 	github.com/klauspost/compress v1.20.5
-	github.com/pion/dtls/v3 v3.1.15
-	github.com/plgd-dev/go-coap/v3 v3.8.1
-	github.com/rabbitmq/amqp091-go v1.16.0
+	github.com/pion/dtls/v3 v3.1.16
+	github.com/plgd-dev/go-coap/v3 v3.9.1
+	github.com/rabbitmq/amqp091-go v1.17.0
 	github.com/sony/gobreaker v1.0.0
 	github.com/stretchr/testify v1.12.1
 	go.etcd.io/bbolt v1.5.0
@@ -33,7 +33,7 @@ require (
 	golang.org/x/net v0.63.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/time v0.16.0
-	google.golang.org/grpc v1.86.0-dev
+	google.golang.org/grpc v1.87.0-dev
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
 )

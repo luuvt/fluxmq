@@ -393,7 +393,7 @@ func (h *v5Handler) HandlePublish(s *connCtx, pkt packets.ControlPacket) error {
 	case 0:
 		msg := newMQTTEnvelope(topic, payload, s.ID, sourceExternalID, qos, retain, properties)
 		setMQTT5Metadata(msg, messageExpiry, expiryTime, publishTime, payloadFormat, contentType, responseTopic, correlationData)
-		err := h.broker.Publish(readLoopContext, msg)
+		err := h.broker.publishFromClient(s.ingress, msg)
 		h.broker.telemetry.logger.Debug(
 			"v5_publish_complete",
 			slog.String("client_id", s.ID),
@@ -405,7 +405,7 @@ func (h *v5Handler) HandlePublish(s *connCtx, pkt packets.ControlPacket) error {
 	case 1:
 		msg := newMQTTEnvelope(topic, payload, s.ID, sourceExternalID, qos, retain, properties)
 		setMQTT5Metadata(msg, messageExpiry, expiryTime, publishTime, payloadFormat, contentType, responseTopic, correlationData)
-		if err := h.broker.Publish(readLoopContext, msg); err != nil {
+		if err := h.broker.publishFromClient(s.ingress, msg); err != nil {
 			reasonCode, reason := mqtt5QueuePublishError(err)
 			return sendV5PubAck(s, packetID, reasonCode, reason)
 		}
@@ -421,7 +421,11 @@ func (h *v5Handler) HandlePublish(s *connCtx, pkt packets.ControlPacket) error {
 		storeMsg.BrokerMeta.Delivery.PacketID = packetID
 		setMQTT5Metadata(storeMsg, messageExpiry, expiryTime, publishTime, payloadFormat, contentType, responseTopic, correlationData)
 		accepted, err := s.AddInbound(packetID, storeMsg)
-		if !accepted {
+		if accepted {
+			// Counted here, not at PUBREL, which may be repeated or may arrive
+			// on a later connection over another transport.
+			h.broker.telemetry.stats.recordIngress(s.ingress, len(payload))
+		} else {
 			message.Release(storeMsg)
 		}
 		if err != nil {
