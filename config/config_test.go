@@ -897,6 +897,15 @@ func TestValidateQueueManagerCaptureBounds(t *testing.T) {
 			wantError: "queue_manager.capture_queue_depth must be greater than zero",
 		},
 		{
+			name:      "pending entry cap zero rejected",
+			configure: func(q *QueueManagerConfig) { q.MaxPendingEntries = ptr(0) },
+			wantError: "queue_manager.max_pending_entries must be greater than zero",
+		},
+		{
+			name:      "pending entry cap explicit value valid",
+			configure: func(q *QueueManagerConfig) { q.MaxPendingEntries = ptr(50000) },
+		},
+		{
 			name:      "negative drain timeout rejected",
 			configure: func(q *QueueManagerConfig) { q.CaptureDrainTimeout = ptr(-1 * time.Second) },
 			wantError: "queue_manager.capture_drain_timeout must be greater than zero",
@@ -918,6 +927,21 @@ func TestValidateQueueManagerCaptureBounds(t *testing.T) {
 				t.Fatalf("Validate() error = %v, want it to contain %q", err, tt.wantError)
 			}
 		})
+	}
+}
+
+// The strict decoder must know the key, or a written cap is refused at load.
+func TestLoadQueueManagerMaxPendingEntries(t *testing.T) {
+	path := t.TempDir() + "/config.yaml"
+	if err := os.WriteFile(path, []byte("queue_manager:\n  max_pending_entries: 2500\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.QueueManager.MaxPendingEntries == nil || *cfg.QueueManager.MaxPendingEntries != 2500 {
+		t.Fatalf("max_pending_entries = %v, want 2500", cfg.QueueManager.MaxPendingEntries)
 	}
 }
 

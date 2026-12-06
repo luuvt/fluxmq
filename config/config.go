@@ -591,6 +591,11 @@ type QueueManagerConfig struct {
 	CaptureWorkers      *int           `yaml:"capture_workers,omitempty"`
 	CaptureQueueDepth   *int           `yaml:"capture_queue_depth,omitempty"`
 	CaptureDrainTimeout *time.Duration `yaml:"capture_drain_timeout,omitempty"`
+
+	// MaxPendingEntries caps delivered-but-unacknowledged entries per consumer
+	// group. A full group stops claiming until entries are settled. Omit to take
+	// the default (100000); zero (unlimited) is rejected.
+	MaxPendingEntries *int `yaml:"max_pending_entries,omitempty"`
 }
 
 // RateLimitConfig holds rate limiting configuration.
@@ -2186,6 +2191,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := requirePositiveDuration("queue_manager.capture_drain_timeout", c.QueueManager.CaptureDrainTimeout); err != nil {
+		return err
+	}
+	if err := requirePositiveInt("queue_manager.max_pending_entries", c.QueueManager.MaxPendingEntries); err != nil {
 		return err
 	}
 	if err := requirePositiveInt("auth.external."+authIdentityCacheSizeField, c.Auth.External.IdentityCacheSize); err != nil {

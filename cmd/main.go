@@ -922,6 +922,7 @@ func main() {
 		queueCfg.CaptureWorkers = valueOr(cfg.QueueManager.CaptureWorkers, queueCfg.CaptureWorkers)
 		queueCfg.CaptureQueueDepth = valueOr(cfg.QueueManager.CaptureQueueDepth, queueCfg.CaptureQueueDepth)
 		queueCfg.CaptureDrainTimeout = valueOr(cfg.QueueManager.CaptureDrainTimeout, queueCfg.CaptureDrainTimeout)
+		queueCfg.MaxPELSize = valueOr(cfg.QueueManager.MaxPendingEntries, queueCfg.MaxPELSize)
 		queueCfg.AckDurability = queue.AckDurability(cfg.Storage.QueueAckDurability)
 		queueCfg.WritePolicy = queue.WritePolicy(cfg.Cluster.Raft.WritePolicy)
 		queueCfg.DistributionMode = queue.DistributionMode(cfg.Cluster.Raft.DistributionMode)

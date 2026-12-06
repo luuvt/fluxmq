@@ -328,6 +328,11 @@ func TestZeroMeansOneThing(t *testing.T) {
 			wantKey: "queue_manager.capture_drain_timeout",
 		},
 		{
+			name:    "max_pending_entries",
+			set:     func(c *Config) { c.QueueManager.MaxPendingEntries = ptr(0) },
+			wantKey: "queue_manager.max_pending_entries",
+		},
+		{
 			name:    "identity_cache_size",
 			set:     func(c *Config) { c.Auth.External.IdentityCacheSize = ptr(0) },
 			wantKey: testIdentityCacheSizeKey,
