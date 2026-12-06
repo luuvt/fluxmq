@@ -168,7 +168,7 @@ connect, kể cả loa idle → ~20% của ~150 KB/conn đo 09-26.
 - [ ] Trần RAM toàn broker: `server.memory_high_watermark` (vd 80% GOMEMLIMIT). Vượt → từ chối CONNECT
       mới (CONNACK server unavailable / AMQP connection.close 320), ngừng nhận publish QoS0 từ client mới,
       log ERROR. Hết khi xuống dưới 70%. Mục tiêu: suy giảm từ từ thay vì OOM chết cả node.
-- [ ] Offline queue: `max_offline_queue_size 10000` × `max_sessions 25000` có thể ~vô hạn RAM nếu
+- [x] M4 (12-06, 383bb3ab2, PR #8): `session.max_offline_queue_bytes` 16 MiB/client. CÒN: trần `session.max_expiry_interval` (MQTT5 client đặt expiry ~136 năm, queue sống mãi; phải báo lại trong CONNACK) + trần byte toàn broker → gộp G1. Ý ban đầu: Offline queue: `max_offline_queue_size 10000` × `max_sessions 25000` có thể ~vô hạn RAM nếu
       message lớn → thêm trần theo byte toàn broker `session.max_offline_bytes_total`.
 
 **Xong khi.** Kịch bản tái hiện 11-08 (consumer AMQP không Ack, publish 1000 msg/s) chạy 1 giờ trên
