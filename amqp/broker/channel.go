@@ -100,7 +100,7 @@ type Channel struct {
 	// Unacked deliveries for manual ack mode
 	unacked   map[uint64]*unackedDelivery
 	unackedMu sync.Mutex
-	// autoCommitTags: tag của delivery auto-commit, chỉ giữ maxAutoCommitUnacked tag mới nhất.
+	// autoCommitTags: tags of settle-free deliveries; only the newest maxAutoCommitUnacked are kept.
 	autoCommitTags []uint64
 
 	// Flow control
@@ -130,7 +130,7 @@ type Channel struct {
 	closed        atomic.Bool
 }
 
-// maxAutoCommitUnacked giới hạn tag auto-commit giữ lại khi không có prefetch.
+// maxAutoCommitUnacked caps the settle-free tags kept when there is no prefetch.
 const maxAutoCommitUnacked = 4096
 
 type unackedDelivery struct {
@@ -1012,7 +1012,7 @@ func (ch *Channel) drainPending() {
 	}
 }
 
-// trimAutoCommitLocked bỏ tag auto-commit cũ nhất; client không ack thì map không phình. Gọi khi giữ unackedMu.
+// trimAutoCommitLocked drops the oldest settle-free tag so a client that never acks cannot grow the map. Hold unackedMu.
 func (ch *Channel) trimAutoCommitLocked(tag uint64) {
 	ch.autoCommitTags = append(ch.autoCommitTags, tag)
 	if len(ch.autoCommitTags) <= maxAutoCommitUnacked {
@@ -1036,7 +1036,9 @@ func (ch *Channel) sendDelivery(cons *consumer, topic string, payload []byte, pr
 			offset:      offset,
 			queued:      queued,
 		}
-		if cons.isAutoCommitStream() && ch.prefetchCount == 0 {
+		// Without prefetch nothing bounds unacked; trim deliveries whose settlement does nothing:
+		// pub/sub (not queued) and auto-commit streams. Queue deliveries are bounded by the PEL.
+		if ch.prefetchCount == 0 && (!queued || cons.isAutoCommitStream()) {
 			ch.trimAutoCommitLocked(deliveryTag)
 		}
 		ch.unackedMu.Unlock()

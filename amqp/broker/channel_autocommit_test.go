@@ -87,3 +87,36 @@ func TestAutoCommitAckAfterTrim(t *testing.T) {
 	require.NoError(t, ch.handleBasicAck(&codec.BasicAck{DeliveryTag: newest}))
 	assert.Len(t, ch.unacked, maxAutoCommitUnacked-1)
 }
+
+// Pub/sub delivery with manual ack and no prefetch: settlement does nothing, so a
+// client that never acks must not grow the unacked map (P0-2 A1).
+func TestPubSubUnackedBoundedWithoutPrefetch(t *testing.T) {
+	ch, _ := newTestChannel(t)
+	cons := &consumer{tag: "c1", mqttFilter: "client/#"}
+
+	n := maxAutoCommitUnacked + 500
+	for i := 0; i < n; i++ {
+		require.NoError(t, ch.sendDelivery(cons, "client/update", []byte("x"), nil))
+	}
+
+	ch.unackedMu.Lock()
+	newest := ch.autoCommitTags[len(ch.autoCommitTags)-1]
+	assert.Len(t, ch.unacked, maxAutoCommitUnacked)
+	ch.unackedMu.Unlock()
+
+	require.NoError(t, ch.handleBasicAck(&codec.BasicAck{DeliveryTag: newest}))
+	assert.Len(t, ch.unacked, maxAutoCommitUnacked-1, "the newest tag still acks")
+}
+
+// With a prefetch window the window bounds unacked; nothing is trimmed.
+func TestPubSubUnackedNotTrimmedWithPrefetch(t *testing.T) {
+	ch, _ := newTestChannel(t)
+	ch.prefetchCount = 50000
+	cons := &consumer{tag: "c1", mqttFilter: "client/#"}
+
+	n := maxAutoCommitUnacked + 10
+	for i := 0; i < n; i++ {
+		require.NoError(t, ch.sendDelivery(cons, "client/update", []byte("x"), nil))
+	}
+	assert.Len(t, ch.unacked, n)
+}
