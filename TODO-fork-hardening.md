@@ -149,7 +149,11 @@ connect, kể cả loa idle → ~20% của ~150 KB/conn đo 09-26.
       N phút → đóng channel với lỗi PRECONDITION_FAILED, message trả về queue. Mặc định tắt; bật trên prod
       sau khi đo.
 - [x] Rà mọi map/slice `pending`, `inflight`, `unacked` theo consumer → bảng trên (12-06).
-- [ ] A2: trần `pendingDeliveries` theo số + byte (`amqp.max_pending_deliveries`, gợi ý 1000 / 16 MiB mỗi
+- [x] A2+A3 (12-06, nhánh `feat/p0-2-consumer-busy` 2346abb57, chưa push/deploy): trần 1024/16 MiB chỉ
+      cho pub/sub + stream auto-commit (queue thường giữ cũ vì PEL đã chặn, từ chối tốn lượt giao → DLQ);
+      lỗi `ErrConsumerBusy` + proto `consumer_busy`, engine giữ consumer, stream commit tới offset đầu bị
+      từ chối. Ý ban đầu bên dưới:
+- [ ] ~~A2: trần `pendingDeliveries` theo số + byte (`amqp.max_pending_deliveries`, gợi ý 1000 / 16 MiB mỗi
       channel). Đầy → `deliverMessage` trả **false** (không nhận) để queue giữ message trong log/PEL thay
       vì copy vào RAM; pub/sub thì drop + đếm metrics. Thay slice bằng ring buffer (sửa luôn A3).
 - [ ] A4: đưa `MaxPELSize` ra config (`queue_manager.max_pel_size`); khi `ErrPELFull` log WARN 1 lần/phút
