@@ -1,0 +1,256 @@
+# TODO: cứng hoá bản fork (học từ EMQX)
+
+Viết 2026-12-06, base fork main `d3ec6e405`. Mục tiêu: **giữ và cải thiện fluxmq bản fork**, KHÔNG chuyển
+sang EMQX. EMQX chỉ dùng làm mốc so sánh: lấy những chỗ nó làm tốt hơn đưa vào fork, ưu tiên theo sự cố đã
+gặp trên prod aiot_cloud. Bảng so sánh ưu/nhược hai chiều ở mục "So sánh fluxmq fork vs EMQX".
+
+Quy ước:
+- Mỗi mục có **Bối cảnh** (vì sao), **Việc** (checklist), **Xong khi** (tiêu chí đo được), **Test**.
+- Test nặng (race, integration, bench) chạy trên testvm, không chạy trên prod-radio.
+- Comment code tiếng Anh, 1 dòng; lý do/số đo để trong commit message.
+- Mọi thay đổi chạm wire/layout đĩa phải qua mục P2-5 (tương thích).
+
+Thứ tự đề xuất: P0-1 → P0-2 → P1-3 → P2-4 → P2-5 → P2-6 → P3.
+
+---
+
+## Tình trạng hiện tại (đọc trước)
+
+| Mặt | Hiện có trong fork | So với EMQX |
+|---|---|---|
+| Metrics | `server/otel/metrics.go`: 13 chỉ số chung (connections, messages, bytes, sessions…), chỉ **đẩy OTLP**. Prod không bật (`metrics_enabled` không có trong configmap), cụm không có Prometheus/collector → **prod không có metrics broker nào** | Prometheus pull sẵn, metrics theo client/topic, slow subscriber, trace theo clientid |
+| Profiling | pprof phải build nhánh riêng (`debug/heap-pprof`, đã xoá 12-05) | Có sẵn công cụ chẩn đoán runtime |
+| Giới hạn MQTT | `max_inflight_messages 1000`, `max_send_queue_size 1000`, `max_offline_queue_size 10000`, `inflight_overflow`, `ratelimit` connection/message/subscribe | Tương đương + force_shutdown theo mqueue/heap từng tiến trình client |
+| Giới hạn AMQP | `prefetchCount == 0` → `shouldQueueDelivery` trả false → **không giới hạn unacked** (`amqp/broker/channel.go` ~913). Gốc sự cố OOM 11-08 (consumer không Ack). Chỉ auto-commit có trần 4096 | Không áp dụng (EMQX không có AMQP) — nhưng nguyên tắc "mọi bộ đệm đều có trần" |
+| RAM/kết nối | Bench 09-26: 2 GiB OOM ~13K conn/node (~150 KB/conn, gồm cả queue); 09-28: 50K/3 node pass với 3 GiB + GOMEMLIMIT, CPU node1 cao do GC | Vài KB/conn (theo công bố EMQX) |
+| Session/redeliver | t13 (12-05): trùng R1 365/batch (0af40d6: 730). Queue raft-replicated giao lại hết khi reconnect | Durable session trên đĩa, chuyển node không trùng hàng loạt |
+| Nâng cấp | d3ec6e4 đổi layout đĩa một chiều (83b95a737) → cần initContainer backup + restore | Dữ liệu có version, cluster chạy lẫn bản khi rolling |
+| Cluster | etcd cho metadata; mỗi lần restart 1 node: etcd timeout ~5s, device-control báo lỗi vài giây. 3 pod cùng 1 máy prod-radio | Mria core/replicant, node replicant chết không ảnh hưởng metadata |
+
+Điểm fork **nên giữ**: MQTT + AMQP + queue/consumer group trong một broker; Apache 2.0; Go, tự sửa và
+deploy nhanh; queue replicate qua raft.
+
+---
+
+## So sánh fluxmq fork vs EMQX (ưu/nhược)
+
+Mục đích: biết fork đang thua ở đâu để sửa, và thắng ở đâu để giữ. Số liệu EMQX lấy theo tài liệu/công bố
+của họ, chưa tự đo; điều khoản giấy phép EMQX cần đọc lại bản mới nhất trước khi trích dẫn ra ngoài.
+
+### Fork hơn EMQX (giữ nguyên, không đánh đổi khi sửa)
+
+| Điểm | fluxmq fork | EMQX |
+|---|---|---|
+| Giao thức cho backend | MQTT + AMQP 0.9.1 + AMQP 1.0 trong một broker; 21 service aiot_cloud dùng AMQP/queue | Chỉ MQTT (+ gateway CoAP/LwM2M/STOMP…); không có AMQP → phải thêm RabbitMQ/Kafka |
+| Queue bền + consumer group | Queue log trên đĩa, consumer group có cursor, replay, replicate qua raft | Shared subscription ($share) không có log/replay; durable session mới có ở bản 5.x, không thay được queue cho backend |
+| Kiến trúc tổng | 1 hệ thống cho cả loa và service → ít thành phần vận hành | Cần thêm broker queue riêng cho service → thêm 1 cụm phải vận hành |
+| Ngôn ngữ/đội | Go, cùng stack aiot_cloud; tự sửa và deploy trong ngày (c8f0155, 0af40d6, 8b71265, 889ac58) | Erlang/OTP; đội không có người đọc/sửa được, lỗi phải chờ upstream |
+| Giấy phép | Apache 2.0, fork tự do | Bản mở chuyển dần sang BSL (từ 5.9, 2025) — cần kiểm điều khoản cluster/thương mại |
+| Tài nguyên tối thiểu | 1 binary, RAM khởi động thấp, chạy vừa 3 pod trên 1 máy prod-radio | Runtime BEAM + Mria/RocksDB, khởi điểm RAM cao hơn, cấu hình nhiều hơn |
+| Kiểm soát hành vi | Ngữ nghĩa giao message (ErrClientNotConnected, stale-owner settle…) chỉnh đúng nhu cầu aiot_cloud | Hành vi cố định theo sản phẩm, chỉ chỉnh qua config/plugin |
+
+### EMQX hơn fork (việc cần làm) → mục TODO tương ứng
+
+| Điểm EMQX làm tốt | Fork hiện tại | Hậu quả đã gặp | Mục |
+|---|---|---|---|
+| Prometheus pull, metrics theo client/topic, slow subscriber, trace theo clientid | Chỉ OTLP push, prod không bật → không có metrics | Rò unacked/replication kẹt phát hiện muộn (09–11) | P0-1 |
+| Mọi hàng đợi theo client có trần + force_shutdown khi quá mqueue/heap | AMQP prefetch 0 = unacked vô hạn | OOM 11-08, rò ~110 MiB/ngày 11-23 | P0-2 |
+| Bảo vệ quá tải toàn node (olp, từ chối kết nối mới khi tải cao) | Không có, chỉ chờ OOM | Node chết hẳn thay vì suy giảm | P0-2 |
+| RAM vài KB/kết nối idle, hàng triệu conn/cụm | ~150 KB/conn (gồm queue) | 2 GiB OOM ~13K/node; 50K cần 3–4 GiB/node, GC ngốn CPU | P1-3 |
+| Durable session, takeover giữa node không trùng hàng loạt | Rolling vẫn trùng (t13 R1 365/batch); queue replicated giao lại hết khi reconnect | Xử lý trùng phía service | P2-4 |
+| Test chaos/hiệu năng là một phần quy trình release | t13/t30/tbr nằm ngoài repo, chạy tay trên testvm | Mỗi đợt nâng mất 1–2 ngày kiểm lại | P2-4 |
+| Dữ liệu có version, rolling upgrade lẫn bản | d3ec6e4 đổi layout một chiều, bản cũ chạy data mới thì hỏng im lặng | Rollback cần backup + initContainer restore | P2-5 |
+| Mria core/replicant, metadata không chặn đường nóng; dừng node có drain/evacuation | etcd timeout ~5 s mỗi lần restart node; SIGTERM cắt ngang | device-control lỗi vài giây mỗi lần rolling | P2-6 |
+| Authn/authz plugin (JWT, HTTP, DB), ACL theo topic | Cấu hình auth đơn giản | Chưa cần đến khi mở MQTT 1883 cho ESP32 | P3 |
+| Dashboard quản trị (client, subscription, trace) | Console upstream (Svelte) còn sơ sài cho queue | Điều tra bằng script | P3 |
+
+### Điểm EMQX có nhưng fork KHÔNG làm
+
+- Rule engine / data bridge: aiot_cloud đã có timescale-writer + re.
+- Gateway CoAP/LwM2M/STOMP, cluster đa vùng: chưa có nhu cầu.
+- MQTT over QUIC: chỉ xem lại nếu rớt phiên 4G do giao thức (hiện là nhà mạng cắt phiên 24h).
+
+Nguyên tắc: mỗi cải tiến không được làm mất các điểm ở bảng "Fork hơn EMQX" (vd không tách queue ra khỏi
+broker, không thêm phụ thuộc hạ tầng mới bắt buộc).
+
+---
+
+## P0-1. Observability: Prometheus pull + pprof theo config
+
+**Bối cảnh.** Mọi sự cố 09–11 (rò unacked, replication kẹt, OOM) đều phát hiện muộn, điều tra bằng
+`kubectl top` + script tự viết (`deploy_aiot/docker/k8s/scripts/fluxmq-queue-snapshot.py`). Prod không có
+collector OTLP nên metrics hiện có là vô dụng.
+
+**Việc.**
+- [ ] Thêm exporter Prometheus (pull) cho OTel meter: `go.opentelemetry.io/otel/exporters/prometheus`,
+      phục vụ `/metrics` trên cổng admin/health sẵn có (không mở cổng mới). Config:
+      `server.metrics_prometheus: true` (độc lập với OTLP push).
+- [ ] Bổ sung chỉ số queue (quan trọng nhất cho aiot_cloud):
+  - `fluxmq_queue_tail{queue}`, `fluxmq_queue_bytes{queue}`
+  - `fluxmq_group_lag{queue,group}` = tail − committed
+  - `fluxmq_group_consumers{queue,group}`
+  - `fluxmq_consumer_unacked{queue,group}` (gộp theo group, KHÔNG nhãn clientid để tránh bùng cardinality)
+  - `fluxmq_redeliveries_total{queue,reason}` (nack, visibility timeout, reconnect, owner steal)
+  - `fluxmq_queue_route_errors_total{reason}` (vd "remote routing failed")
+- [ ] Chỉ số runtime/cluster: `go_memstats_*` (exporter có sẵn), `fluxmq_raft_apply_latency_seconds`,
+      `fluxmq_raft_leader{group}`, `fluxmq_etcd_request_duration_seconds{op}`, `fluxmq_etcd_errors_total`.
+- [ ] Chỉ số MQTT bổ sung: `fluxmq_mqtt_send_queue_dropped_total`, `fluxmq_mqtt_inflight_overflow_total`,
+      `fluxmq_offline_queue_messages` (tổng), `fluxmq_slow_consumer_disconnects_total` (sau P0-2).
+- [ ] pprof: `server.pprof_enabled` (mặc định false), mount `/debug/pprof/*` trên cổng admin chỉ bind
+      127.0.0.1 → dùng qua `kubectl port-forward`/`exec`. Không cần nhánh debug riêng nữa.
+- [ ] Trace theo clientid: admin API `POST /trace {client_id, duration}` → log mức DEBUG mọi packet
+      in/out của client đó trong khoảng thời gian (giới hạn 5 trace đồng thời, tự tắt). Thay cho việc bật
+      DEBUG toàn broker khi điều tra "loa không nhận lệnh".
+
+**Xong khi.** `curl <cổng admin>/metrics` trên pod trả đủ các nhóm trên; lag group `m`/`events` đọc được không
+cần script; overhead CPU < 2% ở bench 10K (so với tắt).
+
+**Test.** Unit cho collector queue (lag/unacked đúng sau publish/ack/nack); integration: tạo group, giữ
+message không ack → `fluxmq_consumer_unacked` tăng; bench 10K có/không metrics.
+
+**Ghi chú phía aiot_cloud.** Cụm chưa có Prometheus → kèm theo cần: scrape đơn giản (CronJob ghi vào
+Timescale, hoặc 1 Prometheus nhỏ) + cảnh báo lag/unacked/RAM qua mail như CronJob disk-alert.
+
+---
+
+## P0-2. Mọi bộ đệm đều có trần (chống rò + quá tải)
+
+**Bối cảnh.** OOM 11-08: consumer AMQP không Ack, `ch.unacked` tăng vô hạn vì `prefetchCount == 0`
+nghĩa là "không giới hạn". 11-23 rò chuyển sang fluxmq-1 do device-registry chưa AutoAck: ~110 MiB/ngày.
+Broker không tự bảo vệ, chỉ chờ OOM.
+
+**Việc.**
+- [ ] AMQP: trần unacked mặc định khi client không đặt prefetch: `amqp.default_max_unacked` (gợi ý 10000).
+      Vượt trần → ngừng giao cho consumer đó (flow như prefetch đầy), log WARN 1 lần/phút kèm
+      clientid/queue/group, tăng `fluxmq_consumer_unacked_capped_total`.
+- [ ] AMQP: `amqp.unacked_timeout` (tuỳ chọn, như `consumer_timeout` RabbitMQ): delivery không ack quá
+      N phút → đóng channel với lỗi PRECONDITION_FAILED, message trả về queue. Mặc định tắt; bật trên prod
+      sau khi đo.
+- [ ] Queue/consumer group: tương tự cho consumer MQTT-queue ($queue/...) và AMQP 1.0 — rà mọi map/slice
+      `pending`, `inflight`, `unacked` theo consumer, ghi bảng "cấu trúc → trần → hành vi khi đầy" vào đây.
+- [ ] MQTT slow consumer: khi `send_queue` đầy liên tục > `mqtt.slow_consumer_timeout` (vd 30s) → ngắt
+      client (EMQX force_shutdown), thay vì giữ RAM. QoS0 bị drop đếm vào metrics.
+- [ ] Trần RAM toàn broker: `server.memory_high_watermark` (vd 80% GOMEMLIMIT). Vượt → từ chối CONNECT
+      mới (CONNACK server unavailable / AMQP connection.close 320), ngừng nhận publish QoS0 từ client mới,
+      log ERROR. Hết khi xuống dưới 70%. Mục tiêu: suy giảm từ từ thay vì OOM chết cả node.
+- [ ] Offline queue: `max_offline_queue_size 10000` × `max_sessions 25000` có thể ~vô hạn RAM nếu
+      message lớn → thêm trần theo byte toàn broker `session.max_offline_bytes_total`.
+
+**Xong khi.** Kịch bản tái hiện 11-08 (consumer AMQP không Ack, publish 1000 msg/s) chạy 1 giờ trên
+testvm: RAM broker phẳng, consumer bị chặn/đóng đúng cấu hình, các group khác không ảnh hưởng.
+
+**Test.** `integration/` thêm: no-ack consumer, slow MQTT subscriber (đọc socket chậm), memory watermark
+(giả lập bằng GOMEMLIMIT nhỏ). Race toàn bộ.
+
+---
+
+## P1-3. Giảm RAM mỗi kết nối
+
+**Bối cảnh.** ~150 KB/conn ở 2 GiB (09-26) → muốn 50K loa/3 node phải 3–4 GiB/node và GC chiếm CPU
+(node1 09-28). Firmware loa giữ kết nối lâu, ít traffic → đa phần RAM là chi phí "giữ chỗ".
+
+**Việc.**
+- [ ] Đo trước, sửa sau: bench 10K/20K conn idle trên testvm (CPU `host`), `pprof heap` + `inuse_space`
+      theo hàm, chia: bộ đệm đọc/ghi, goroutine stack, session struct, subscription trie, queue state.
+      Ghi bảng kết quả vào mục này.
+- [ ] Bộ đệm đọc/ghi: không giữ `bufio.Reader/Writer` cố định cho conn idle — dùng `sync.Pool` lấy khi
+      có dữ liệu, trả khi rảnh (kiểu "lazy buffer").
+- [ ] Goroutine/conn: đếm goroutine mỗi kết nối (reader, writer, keepalive, …); gộp keepalive vào 1
+      timer wheel chung thay vì timer/goroutine riêng.
+- [ ] `max_send_queue_size 1000`: nếu cấp phát kênh/slice đủ 1000 ngay từ đầu → chuyển sang tăng dần.
+- [ ] Session/subscription: intern chuỗi topic/clientid lặp lại; xem lại cấu trúc lưu subscription
+      wildcard của loa (mỗi loa vài topic giống mẫu).
+- [ ] Cân nhắc `GOGC`/`GOMEMLIMIT` mặc định trong Dockerfile/manifest theo kết quả đo (09-28: GOMEMLIMIT
+      sát limit làm GC dày → CPU cao).
+
+**Xong khi.** Conn idle ≤ 30 KB (đo `heap_inuse / conn` ở 20K); bench 50K qua nginx pass với 2 GiB/node;
+CPU GC ở trạng thái ổn định < 20% một core.
+
+**Test.** Bench `benchmarks/` + script 50K hiện có (aiot_cloud `device-bench`); so heap trước/sau trong
+commit message.
+
+---
+
+## P2-4. Giao lại/trùng message và session bền
+
+**Bối cảnh.** t13 (rolling) vẫn trùng R1 365/batch; queue replicated giao lại hết khi reconnect (có cả
+ở 0af40d6); lỗi "giao cho consumer đang tắt" (c8f0155) từng làm mất message. Hiện kiểm bằng tay t13/t30.
+
+**Việc.**
+- [ ] Commit cursor dày hơn/theo lô thời gian (vd mỗi 200 ms hoặc 100 ack) thay vì chỉ ở mốc hiện tại;
+      đo số trùng t13 trước/sau.
+- [ ] Queue replicated: khi consumer reconnect cùng clientid + group, tiếp tục từ `committed` đã
+      replicate thay vì giao lại cả cửa sổ chưa settle; ghi rõ ngữ nghĩa vào docs.
+- [ ] Đưa t13/t30/tbr (hiện ở testvm `~/work/poison`, `~/work/fqtest`) vào repo dưới `tests/chaos/`
+      với ngưỡng: mất = 0, trùng ≤ N (N đặt theo số đo hiện tại rồi siết dần).
+- [ ] CI fork: job thủ công (workflow_dispatch) hoặc chạy đêm trên self-hosted runner testvm cho
+      `tests/chaos/` — gate trước khi tag bản release.
+- [ ] MQTT persistent session: kiểm lại khi client chuyển node (takeover giữa node): inflight QoS1/2 và
+      offline queue có đi theo không; thêm test.
+
+**Xong khi.** t13 trùng ≤ 50/batch, mất 0 ở 3 lần chạy liên tiếp; chaos tests chạy được bằng 1 lệnh
+`make chaos` trên testvm.
+
+---
+
+## P2-5. Nâng cấp an toàn: version dữ liệu + rolling lẫn bản
+
+**Bối cảnh.** d3ec6e4 đổi layout đĩa một chiều → rollback cần backup ~1,2 GB/node + initContainer
+restore; bản cũ chạy trên data mới thì kẹt consumer, mất message im lặng (tur.sh).
+
+**Việc.**
+- [ ] File `data/FORMAT` ghi version layout. Broker khởi động: version lạ (mới hơn) → từ chối chạy với
+      lỗi rõ ràng (thay vì chạy sai im lặng). Backport check này lên bản trước nếu còn dùng.
+- [ ] Quy tắc: mỗi đổi layout có migration + (nếu được) lệnh hạ cấp `fluxmq migrate --down`; không được
+      thì CHANGELOG ghi "một chiều" + checklist backup.
+- [ ] Proto cluster (gRPC giữa node): có `buf breaking` (đang có `proto-breaking`) — thêm test chạy
+      cluster 3 node lẫn bản N và N-1 (image cũ + mới) trong `tests/chaos/`.
+- [ ] Mẫu manifest k8s trong `deployments/` có sẵn initContainer backup theo version (tổng quát hoá cái
+      đang dùng ở deploy_aiot), bật bằng 1 biến.
+
+**Xong khi.** Thử chạy image cũ trên data mới → thoát với lỗi FORMAT; test cluster lẫn bản pass.
+
+---
+
+## P2-6. Cluster: dừng node êm + giảm phụ thuộc etcd
+
+**Bối cảnh.** Mỗi lần restart 1 node: etcd timeout ~5 s → device-control "internal server error" vài
+giây (09-27, dự kiến tương tự đợt d3ec6e4). Pod bị SIGTERM là cắt ngang consumer và kết nối loa.
+
+**Việc.**
+- [ ] Drain khi SIGTERM (trong `terminationGracePeriodSeconds 30`):
+  1. ngừng nhận kết nối mới, báo readiness = false;
+  2. chuyển quyền sở hữu consumer group/raft leader sang node khác (leadership transfer);
+  3. MQTT 5: gửi DISCONNECT reason 0x9C (use another server) / 0x8B (server shutting down);
+     MQTT 3: đóng dần theo lô (vd 1000 conn/giây) để tránh bão reconnect;
+  4. flush cursor/commit rồi mới thoát.
+- [ ] etcd trên đường nóng: rà các lời gọi etcd đồng bộ khi publish/subscribe/connect; chuyển sang cache
+      cục bộ + watch, chỉ ghi bất đồng bộ; timeout ngắn + retry có jitter. Đo `fluxmq_etcd_request_*`
+      (P0-1) trước.
+- [ ] Health: tách `/livez` (tiến trình sống) và `/readyz` (đã join cluster, raft có leader, etcd OK) để
+      k8s không gửi traffic vào node chưa sẵn sàng.
+
+**Xong khi.** Rolling 3 node trên testvm với 21 client service giả lập: 0 lỗi phía client ngoài retry;
+t13 không tăng trùng.
+
+**Ngoài repo (hạ tầng aiot_cloud).** Chia 3 pod sang 3 máy (podAntiAffinity + PV local-path theo node);
+hiện cả 3 trên prod-radio là điểm chết chung lớn nhất, broker nào cũng vậy.
+
+---
+
+## P3. Có thì tốt (làm khi có nhu cầu)
+
+- [ ] **Xác thực/ACL cho thiết bị mới** (ESP32, MQTT 1883, payload 0xAF v3): ACL theo topic theo
+      clientid/username (mẫu `devices/{clientid}/#`), xác thực JWT/HTTP callout có cache. Liên quan
+      `fluxmq-auth-config`.
+- [ ] **Admin UI**: trang lag group/unacked/consumer theo queue (dùng API P0-1), nút ngắt client, bật trace.
+- [ ] **Bridge/rule engine**: KHÔNG làm — aiot_cloud đã có timescale-writer + re.
+- [ ] **MQTT over QUIC**: chỉ xem xét nếu loa 4G rớt phiên nhiều (hiện rớt do nhà mạng cắt phiên 24h,
+      không phải do giao thức).
+
+---
+
+## Theo dõi upstream
+
+Mỗi lần merge upstream absmach/fluxmq: ghi lại mục nào ở đây upstream đã làm (tránh làm trùng), và
+mục nào fork làm nên gửi PR ngược (metrics Prometheus, trần unacked là ứng viên tốt).
