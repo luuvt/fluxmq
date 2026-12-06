@@ -142,7 +142,9 @@ Phát hiện phụ cho P1-3: M3 cấp phát sẵn kênh 1250 × `sendItem` (24 B
 connect, kể cả loa idle → ~20% của ~150 KB/conn đo 09-26.
 
 **Việc.**
-- [ ] AMQP: trần unacked mặc định khi client không đặt prefetch: `amqp.default_max_unacked` (gợi ý 10000).
+- [x] A1 (12-06, `feat/p0-2-consumer-busy` 5c13b953b): prefetch 0 → cắt giữ 4096 tag mới nhất cho cả pub/sub
+      (ack pub/sub không settle gì), như stream auto-commit; không chặn giao. Ý ban đầu (trần + ngừng giao):
+- [ ] ~~AMQP: trần unacked mặc định khi client không đặt prefetch~~ (không cần nữa): `amqp.default_max_unacked` (gợi ý 10000).
       Vượt trần → ngừng giao cho consumer đó (flow như prefetch đầy), log WARN 1 lần/phút kèm
       clientid/queue/group, tăng `fluxmq_consumer_unacked_capped_total`.
 - [ ] AMQP: `amqp.unacked_timeout` (tuỳ chọn, như `consumer_timeout` RabbitMQ): delivery không ack quá
