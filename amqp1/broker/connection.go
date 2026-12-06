@@ -546,11 +546,13 @@ func (c *Connection) deliverMessage(topic string, payload []byte, props map[stri
 }
 
 // deliverAMQPMessage delivers a pre-built AMQP message to receiver links matching the topic.
-func (c *Connection) deliverAMQPMessage(topic string, msg any, qos byte) {
+func (c *Connection) deliverAMQPMessage(topic string, msg any, qos byte) linkDelivery {
+	var out linkDelivery
 	var inline [4]*Session
 	for _, s := range c.appendSessions(inline[:0]) {
-		s.deliverAMQPMessageToLinks(topic, msg, qos)
+		s.deliverAMQPMessageToLinks(topic, msg, qos, &out)
 	}
+	return out
 }
 
 // appendSessions appends the open sessions to dst, so that delivery can write

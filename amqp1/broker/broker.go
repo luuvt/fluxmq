@@ -237,8 +237,18 @@ func (b *Broker) DeliverToClient(ctx context.Context, clientID string, msg *core
 		amqpMsg.Properties.MessageID = msg.PublisherMeta.MessageID
 	}
 
-	c.deliverAMQPMessage(msg.Topic, amqpMsg, msg.BrokerMeta.Delivery.QoS) //nolint:contextcheck // fire-and-forget delivery, metrics use background context
-	return nil
+	out := c.deliverAMQPMessage(msg.Topic, amqpMsg, msg.BrokerMeta.Delivery.QoS) //nolint:contextcheck // metrics use background context
+	// Same contract as AMQP 0.9.1: report a message no link took, so a queue sender does not count it delivered.
+	switch {
+	case out.sent:
+		return nil
+	case out.busy && out.err == nil:
+		return fmt.Errorf("%w: no link credit for %s", corebroker.ErrConsumerBusy, msg.Topic)
+	case out.err != nil:
+		return fmt.Errorf("%w: %v", corebroker.ErrClientNotConnected, out.err)
+	default:
+		return fmt.Errorf("%w: no link on this connection for %s", corebroker.ErrClientNotConnected, msg.Topic)
+	}
 }
 
 // SetCluster sets the cluster reference for cross-node pub/sub routing.

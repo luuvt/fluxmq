@@ -4,6 +4,7 @@
 package broker
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
@@ -373,12 +374,27 @@ func (s *Session) deliverToMatchingLinks(topic string, payload []byte, props map
 	}
 }
 
-// deliverAMQPMessageToLinks delivers a pre-built AMQP message to matching links.
-func (s *Session) deliverAMQPMessageToLinks(topic string, msg any, qos byte) {
+// deliverAMQPMessageToLinks delivers a pre-built AMQP message to matching links
+// and accumulates the outcome into out.
+func (s *Session) deliverAMQPMessageToLinks(topic string, msg any, qos byte, out *linkDelivery) {
 	var inline [8]*Link
 	for _, link := range s.matchingSenders(inline[:0], topic) {
-		link.sendAMQPMessage(msg, qos)
+		out.matched = true
+		switch err := link.sendAMQPMessage(msg, qos); {
+		case err == nil:
+			out.sent = true
+		case errors.Is(err, errLinkNoCredit):
+			out.busy = true
+		default:
+			out.err = err
+		}
 	}
+}
+
+// linkDelivery is the combined outcome of delivering one message to a connection's links.
+type linkDelivery struct {
+	matched, sent, busy bool
+	err                 error
 }
 
 // findManagementSenderLink finds the management sender link (broker→client) in this session.
