@@ -930,6 +930,23 @@ func TestValidateQueueManagerCaptureBounds(t *testing.T) {
 	}
 }
 
+func TestLoadSessionMaxOfflineQueueBytes(t *testing.T) {
+	path := t.TempDir() + "/config.yaml"
+	if err := os.WriteFile(path, []byte("session:\n  max_offline_queue_bytes: 4096\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if got := cfg.Session.OfflineQueueBytes(); got != 4096 {
+		t.Fatalf("OfflineQueueBytes() = %d, want 4096", got)
+	}
+	if got := Default().Session.OfflineQueueBytes(); got != DefaultMaxOfflineQueueBytes {
+		t.Fatalf("default = %d", got)
+	}
+}
+
 // The strict decoder must know the key, or a written cap is refused at load.
 func TestLoadQueueManagerMaxPendingEntries(t *testing.T) {
 	path := t.TempDir() + "/config.yaml"

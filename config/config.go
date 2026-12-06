@@ -892,6 +892,10 @@ type SessionConfig struct {
 	// Maximum queued messages per offline client
 	MaxOfflineQueueSize int `yaml:"max_offline_queue_size"`
 
+	// MaxOfflineQueueBytes caps the topic+payload bytes queued for one offline
+	// client. Omitted: DefaultMaxOfflineQueueBytes.
+	MaxOfflineQueueBytes *int64 `yaml:"max_offline_queue_bytes,omitempty"`
+
 	// Maximum inflight messages per session
 	MaxInflightMessages int `yaml:"max_inflight_messages"`
 
@@ -1930,6 +1934,9 @@ func (c *Config) Validate() error {
 	if c.Session.MaxOfflineQueueSize < 10 {
 		return fmt.Errorf("session.max_offline_queue_size must be at least 10")
 	}
+	if b := c.Session.MaxOfflineQueueBytes; b != nil && *b < 1024 {
+		return fmt.Errorf("session.max_offline_queue_bytes must be at least 1024; omit the key to take the default")
+	}
 	if c.Session.OfflineQueuePolicy != OfflineQueuePolicyEvict && c.Session.OfflineQueuePolicy != OfflineQueuePolicyReject {
 		return fmt.Errorf("session.offline_queue_policy must be %q or %q", OfflineQueuePolicyEvict, OfflineQueuePolicyReject)
 	}
@@ -2696,6 +2703,17 @@ func splitListenAddr(addr string) (host, port string, ok bool) {
 		return "", "", false
 	}
 	return host, port, true
+}
+
+// DefaultMaxOfflineQueueBytes is the per-client offline queue byte cap when none is configured.
+const DefaultMaxOfflineQueueBytes int64 = 16 << 20
+
+// OfflineQueueBytes returns the configured per-client offline queue byte cap.
+func (c SessionConfig) OfflineQueueBytes() int64 {
+	if c.MaxOfflineQueueBytes == nil {
+		return DefaultMaxOfflineQueueBytes
+	}
+	return *c.MaxOfflineQueueBytes
 }
 
 // requirePositiveInt enforces the one rule the configuration keeps everywhere:

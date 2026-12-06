@@ -313,6 +313,11 @@ func TestZeroMeansOneThing(t *testing.T) {
 		wantKey string
 	}{
 		{
+			name:    "max_offline_queue_bytes",
+			set:     func(c *Config) { c.Session.MaxOfflineQueueBytes = ptr(int64(0)) },
+			wantKey: "session.max_offline_queue_bytes",
+		},
+		{
 			name:    "capture_workers",
 			set:     func(c *Config) { c.QueueManager.CaptureWorkers = ptr(0) },
 			wantKey: "queue_manager.capture_workers",

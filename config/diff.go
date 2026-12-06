@@ -80,6 +80,7 @@ var runtimeSafeFields = map[string]struct{}{
 	"Session.MaxSessions":           {},
 	"Session.DefaultExpiryInterval": {},
 	"Session.MaxOfflineQueueSize":   {},
+	"Session.MaxOfflineQueueBytes":  {},
 	"Session.MaxInflightMessages":   {},
 	"Session.OfflineQueuePolicy":    {},
 	"Session.MaxSendQueueSize":      {},

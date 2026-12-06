@@ -223,6 +223,7 @@ session:
   max_sessions: 10000
   default_expiry_interval: 300
   max_offline_queue_size: 1000
+  max_offline_queue_bytes: 16777216
   max_inflight_messages: 256
   max_send_queue_size: 0         # 0 = synchronous writes, >0 = async buffered sends
   disconnect_on_full: false      # when async queue is full: false=block, true=disconnect client
@@ -236,6 +237,7 @@ session:
 | `max_sessions`            | `10000` | Maximum concurrent sessions (`>= 1`).                                                     |
 | `default_expiry_interval` | `300`   | Session expiry interval in seconds for a persistent session whose client sets none (MQTT 5 without Session Expiry, MQTT 3.x with `CleanSession=0`). `0` = no default: MQTT 5 sessions end at disconnect; MQTT 3.x persistent sessions never expire. |
 | `max_offline_queue_size`  | `1000`  | Maximum QoS 1/2 messages buffered for a disconnected client (`>= 10`).                    |
+| `max_offline_queue_bytes` | `16777216` | Maximum topic+payload bytes buffered for a disconnected client (`>= 1024`); `offline_queue_policy` decides what gives way. |
 | `max_inflight_messages`   | `256`   | Per-session inflight window size (unacknowledged outbound messages).                      |
 | `max_send_queue_size`     | `0`     | Per-connection async send queue depth. `0` = synchronous writes.                          |
 | `disconnect_on_full`      | `false` | Async send queue full behavior: `false` = block/backpressure, `true` = disconnect client. |

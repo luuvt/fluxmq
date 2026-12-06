@@ -246,7 +246,7 @@ func (b *Broker) createSession(clientID string, version byte, opts session.Optio
 	// QoS 2 transaction from a client advertising a small Receive Maximum could
 	// starve outbound delivery. The outbound quota is the session's send window.
 	inflight := messages.NewInflightTracker(serverReceiveMax)
-	offlineQueue := messages.NewMessageQueue(sessionCfg.MaxOfflineQueueSize, sessionCfg.OfflineQueuePolicy == config.OfflineQueuePolicyEvict)
+	offlineQueue := messages.NewMessageQueueWithBytes(sessionCfg.MaxOfflineQueueSize, sessionCfg.OfflineQueueBytes(), sessionCfg.OfflineQueuePolicy == config.OfflineQueuePolicyEvict)
 
 	// Which state this CONNECT may inherit is decided before any of it is
 	// loaded, so an unauthorized client never reaches another principal's
