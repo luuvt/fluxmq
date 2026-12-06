@@ -16,3 +16,13 @@ var ErrClientNotConnected = errors.New("client not connected")
 func IsErrClientNotConnected(err error) bool {
 	return errors.Is(err, ErrClientNotConnected)
 }
+
+// ErrConsumerBusy is returned when a live consumer cannot buffer more deliveries.
+// The consumer stays registered; the message stays in the queue for a later attempt.
+// Across the cluster RPC it is carried by the consumer_busy proto field.
+var ErrConsumerBusy = errors.New("consumer busy")
+
+// IsErrConsumerBusy reports whether err means the delivery target is alive but full.
+func IsErrConsumerBusy(err error) bool {
+	return errors.Is(err, ErrConsumerBusy)
+}

@@ -357,8 +357,12 @@ func (e *DeliveryEngine) deliverToGroup(ctx context.Context, config *types.Queue
 					),
 				})
 			}
+			firstOffset := msgs[0].BrokerMeta.Queue.Offset
 			releaseDeliverySources(msgs)
 			if err := e.routeRemoteBatch(ctx, consumerInfo.ProxyNodeID, deliveries); err != nil {
+				if e.handleRemoteBusy(ctx, config.Name, group.ID, consumerID, consumerInfo.ClientID, outcome.CommitRequired, firstOffset, err) {
+					continue
+				}
 				e.logger.Warn("queue message remote routing failed",
 					slog.String("client", consumerInfo.ClientID),
 					slog.String("node", consumerInfo.ProxyNodeID),
@@ -392,6 +396,14 @@ func (e *DeliveryEngine) deliverToGroup(ctx context.Context, config *types.Queue
 
 				if err := e.local.Deliver(ctx, consumerInfo.ClientID, deliveryMsg); err != nil {
 					allDelivered = false
+					if corebroker.IsErrConsumerBusy(err) {
+						// Consumer is alive but full: keep it, retry the rest on a later pass.
+						e.logger.Debug("queue consumer busy",
+							slog.String("client", consumerInfo.ClientID),
+							slog.String("queue", config.Name))
+						e.touchConsumerHeartbeat(ctx, config.Name, group.ID, consumerID)
+						break
+					}
 					e.logger.Warn("queue message delivery failed",
 						slog.String("client", consumerInfo.ClientID),
 						slog.String("topic", msg.Topic),
@@ -504,10 +516,15 @@ func (e *DeliveryEngine) deliverToRemoteConsumers(ctx context.Context, config *t
 					),
 				})
 			}
+			firstOffset := msgs[0].BrokerMeta.Queue.Offset
 			lastOffset := msgs[len(msgs)-1].BrokerMeta.Queue.Offset
 			releaseDeliverySources(msgs)
 
 			if err := e.routeRemoteBatch(ctx, consumerInfo.ProxyNodeID, deliveries); err != nil {
+				// Cluster-listed consumers have no local heartbeat to touch.
+				if e.handleRemoteBusy(ctx, config.Name, groupID, "", consumerInfo.ClientID, outcome.CommitRequired, firstOffset, err) {
+					continue
+				}
 				e.logger.Warn("remote queue message delivery failed",
 					slog.String("client", consumerInfo.ClientID),
 					slog.String("node", consumerInfo.ProxyNodeID),
@@ -671,32 +688,93 @@ func (e *DeliveryEngine) routeRemoteBatch(ctx context.Context, nodeID string, de
 		if errors.Is(err, cluster.ErrBatchOutcomeUnknown) {
 			return err
 		}
+		// A shared error from a coalesced batch: keep only this call's refused deliveries.
+		var busy *cluster.QueueBusyError
+		if errors.As(err, &busy) {
+			own := busy.Of(deliveries)
+			if len(own) == 0 {
+				return nil
+			}
+			return cluster.NewQueueBusyError(own, busy.Detail)
+		}
 		// Batch router errors may be shared across coalesced requests. Fall back
 		// so any stale-client error is tied to this exact delivery. A stamped
 		// delivery goes alone through the batch path, the only one that carries
 		// its term: the single-message RPC would deliver it unfenced.
 		if deliveries[0].LeaderTerm != 0 {
-			for _, delivery := range deliveries {
+			for i, delivery := range deliveries {
 				if delivery.Message == nil {
 					continue
 				}
 				if err := batchRouter.RouteQueueBatch(ctx, nodeID, []cluster.QueueDelivery{delivery}); err != nil {
-					return err
+					// The single send may be coalesced too: a busy error about others is not ours.
+					var other *cluster.QueueBusyError
+					if errors.As(err, &other) && len(other.Of(deliveries[i:i+1])) == 0 {
+						continue
+					}
+					return busyRest(err, deliveries[i:])
 				}
 			}
 			return nil
 		}
 	}
 
-	for _, delivery := range deliveries {
+	for i, delivery := range deliveries {
 		if delivery.Message == nil {
 			continue
 		}
 		if err := e.remote.RouteQueueMessage(ctx, nodeID, delivery.ClientID, delivery.Message); err != nil {
-			return err
+			return busyRest(err, deliveries[i:])
 		}
 	}
 	return nil
+}
+
+// handleRemoteBusy handles a remote consumer that refused part of a batch as
+// busy: the consumer is kept, and an auto-commit stream commits up to the first
+// refused offset so delivered records are not sent again. Reports whether err was busy.
+func (e *DeliveryEngine) handleRemoteBusy(ctx context.Context, queueName, groupID, consumerID, clientID string, commitRequired bool, firstOffset uint64, err error) bool {
+	if !corebroker.IsErrConsumerBusy(err) {
+		return false
+	}
+	e.logger.Debug("remote queue consumer busy",
+		slog.String("client", clientID),
+		slog.String("queue", queueName),
+		slog.String("error", err.Error()))
+	if commitRequired {
+		if cursor, ok := busyCommitCursor(err, firstOffset); ok {
+			e.commitStreamCursor(ctx, queueName, groupID, cursor)
+		}
+	}
+	// A busy consumer answered, so it is alive. Empty consumerID: nothing to touch.
+	if consumerID != "" {
+		e.touchConsumerHeartbeat(ctx, queueName, groupID, consumerID)
+	}
+	return true
+}
+
+// busyRest turns a busy refusal partway through a sequential send into a
+// QueueBusyError naming everything from the refused delivery on.
+func busyRest(err error, rest []cluster.QueueDelivery) error {
+	if !corebroker.IsErrConsumerBusy(err) {
+		return err
+	}
+	return cluster.NewQueueBusyError(rest, err.Error())
+}
+
+// busyCommitCursor returns the stream cursor to commit after a busy refusal:
+// the lowest refused offset, when it lies past from. ok is false when nothing
+// before the refusal was delivered.
+func busyCommitCursor(err error, from uint64) (cursor uint64, ok bool) {
+	var busy *cluster.QueueBusyError
+	if !errors.As(err, &busy) || len(busy.Undelivered) == 0 {
+		return 0, false
+	}
+	low := busy.Undelivered[0].Offset
+	for _, k := range busy.Undelivered[1:] {
+		low = min(low, k.Offset)
+	}
+	return low, low > from
 }
 
 // --- Message building helpers (stateless) ---

@@ -112,6 +112,11 @@ func retryWithBreaker(ctx context.Context, breakers *peerBreakers, nodeID string
 			cb.recordSuccess()
 			return lastErr
 		}
+		// A full consumer is the same kind of answer: the peer is healthy.
+		if corebroker.IsErrConsumerBusy(lastErr) {
+			cb.recordSuccess()
+			return lastErr
+		}
 
 		cb.recordFailure()
 

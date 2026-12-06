@@ -260,6 +260,9 @@ message RouteQueueMessageResponse {
   // client_not_connected signals the delivery target had no live connection,
   // so the sender can evict the stale consumer without parsing error text.
   bool client_not_connected = 3;
+  // consumer_busy signals a live target that could not buffer the delivery.
+  // The sender keeps the consumer and retries later; the peer is not at fault.
+  bool consumer_busy = 4;
 }
 
 message RouteQueueBatchRequest {
@@ -277,6 +280,8 @@ message RouteQueueBatchError {
   // stale_leader signals a delivery refused because its leader_term is older
   // than the receiver's term. Retrying cannot succeed; the sender is deposed.
   bool stale_leader = 6;
+  // consumer_busy: see RouteQueueMessageResponse.consumer_busy.
+  bool consumer_busy = 7;
 }
 
 message RouteQueueBatchResponse {
