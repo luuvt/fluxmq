@@ -119,6 +119,28 @@ Timescale, hoặc 1 Prometheus nhỏ) + cảnh báo lag/unacked/RAM qua mail nh�
 nghĩa là "không giới hạn". 11-23 rò chuyển sang fluxmq-1 do device-registry chưa AutoAck: ~110 MiB/ngày.
 Broker không tự bảo vệ, chỉ chờ OOM.
 
+**Kết quả rà code (12-06, base `d3ec6e405`).** Mỗi dòng là một cấu trúc giữ message hoặc metadata theo
+client/consumer. ✗ = không có trần, ~ = trần gián tiếp hoặc chưa cấu hình được, ✓ = có trần.
+
+| # | Cấu trúc (file) | Trần hiện tại | Khi đầy | Đánh giá |
+|---|---|---|---|---|
+| A1 | AMQP 0.9.1 `Channel.unacked` map (`amqp/broker/channel.go` ~101, `sendDelivery` ~1000) | prefetch>0: `prefetchCount`. prefetch=0 + stream auto-commit: 4096 (`maxAutoCommitUnacked`, bỏ tag cũ). prefetch=0 + queue thường: gián tiếp bởi PEL 100K/group (A4). **prefetch=0 + pub/sub (exchange/topic, không qua queue): KHÔNG trần** | Không có hành vi, chỉ phình | ✗ — đúng dạng sự cố 11-08 |
+| A2 | AMQP 0.9.1 `Channel.pendingDeliveries` (~121, `enqueueDelivery` ~922) | **Không trần.** Nhận vào khi prefetch đầy hoặc client gửi `channel.flow(false)`. Mỗi phần tử **copy cả payload + props** | `deliverMessage` vẫn báo delivered=true → queue/PEL coi là đã giao | ✗ — consumer chậm + prefetch nhỏ = RAM theo tốc độ publish. Queue: gián tiếp bởi PEL 100K × payload (tới ~100 GB lý thuyết với 1 MiB) |
+| A3 | `drainPending` (~942) | — | `pendingDeliveries[1:]` giữ mảng nền; khi trả về đầu thì prepend copy cả slice (O(n)) | Hiệu năng/rò nhẹ khi hàng dài |
+| A4 | Queue PEL mỗi group (`queue/consumer/manager.go` `claimFromCursor` ~739) | `MaxPELSize` 100 000, **cứng trong code** (`queue/manager.go` ~261), không có khoá config | `ErrPELFull`: group ngừng claim, không log/metrics | ~ — có trần nhưng không chỉnh/quan sát được; 1 consumer treo làm đứng cả group |
+| A5 | `prefetchSize` (byte) AMQP 0.9.1 (~1486) | Nhận và lưu nhưng **không áp dụng** | — | ✗ nhỏ |
+| A6 | AMQP 1.0 `Link.pending` (`amqp1/broker/link.go` ~41) | Bị chặn bởi link credit do client cấp (uint32, client cấp lớn bao nhiêu cũng nhận) | `credit == 0` → `sendMessage` **return im lặng** (message không giao, không báo lỗi lên trên). Hết `outgoingWindow` sau khi đã trừ credit → mất cả credit lẫn message | ~ — cần kiểm thêm: nghi mất message im lặng ở đường queue (chưa xác nhận, prod không dùng AMQP 1.0 cho queue) |
+| M1 | MQTT inflight QoS1/2 (`mqtt/session/sendwindow.go`) | `max_inflight_messages` 1000 (prod) | `inflight_overflow` prod = 1 (queue) → sang M2 | ✓ |
+| M2 | MQTT pending mỗi session (`mqtt/session/pending.go`) | `pending_queue_size` 1000 | `push` trả false | ✓ (đếm theo số message, không theo byte) |
+| M3 | MQTT kênh gửi mỗi kết nối (`mqtt/connection.go` ~218) | `dataCh` 1000 + `controlCh` 250 | `disconnect_on_full` prod = false (mặc định) → **chặn người gọi** tới khi trống/đóng; `TryWrite` trả `ErrSendQueueFull` | ~ — không có ngắt slow consumer theo thời gian (EMQX force_shutdown) |
+| M4 | MQTT offline queue (`storage/messages/queue.go`) | `max_offline_queue_size` 10 000, policy evict (bỏ cũ nhất) | Evict | ~ — theo số message; × `max_sessions` 25 000 × payload ≤1 MiB → không có trần byte toàn broker |
+| W1 | Webhook queue (`webhook.queue_size`) | 50 000, drop oldest | Drop | ✓ |
+| C1 | Cluster batcher mỗi node (`cluster/batcher.go` ~191) | `queueCap` | — | ✓ (chưa đo khi node đích chậm) |
+| G1 | Toàn broker | **Không có** watermark RAM/heap | OOM kill | ✗ |
+
+Phát hiện phụ cho P1-3: M3 cấp phát sẵn kênh 1250 × `sendItem` (24 B) ≈ **30 KB mỗi kết nối** ngay khi
+connect, kể cả loa idle → ~20% của ~150 KB/conn đo 09-26.
+
 **Việc.**
 - [ ] AMQP: trần unacked mặc định khi client không đặt prefetch: `amqp.default_max_unacked` (gợi ý 10000).
       Vượt trần → ngừng giao cho consumer đó (flow như prefetch đầy), log WARN 1 lần/phút kèm
@@ -126,8 +148,15 @@ Broker không tự bảo vệ, chỉ chờ OOM.
 - [ ] AMQP: `amqp.unacked_timeout` (tuỳ chọn, như `consumer_timeout` RabbitMQ): delivery không ack quá
       N phút → đóng channel với lỗi PRECONDITION_FAILED, message trả về queue. Mặc định tắt; bật trên prod
       sau khi đo.
-- [ ] Queue/consumer group: tương tự cho consumer MQTT-queue ($queue/...) và AMQP 1.0 — rà mọi map/slice
-      `pending`, `inflight`, `unacked` theo consumer, ghi bảng "cấu trúc → trần → hành vi khi đầy" vào đây.
+- [x] Rà mọi map/slice `pending`, `inflight`, `unacked` theo consumer → bảng trên (12-06).
+- [ ] A2: trần `pendingDeliveries` theo số + byte (`amqp.max_pending_deliveries`, gợi ý 1000 / 16 MiB mỗi
+      channel). Đầy → `deliverMessage` trả **false** (không nhận) để queue giữ message trong log/PEL thay
+      vì copy vào RAM; pub/sub thì drop + đếm metrics. Thay slice bằng ring buffer (sửa luôn A3).
+- [ ] A4: đưa `MaxPELSize` ra config (`queue_manager.max_pel_size`); khi `ErrPELFull` log WARN 1 lần/phút
+      kèm queue/group/consumer giữ nhiều pending nhất + metrics `fluxmq_group_pel_full_total`.
+- [ ] A5: áp `prefetchSize` (byte) hoặc trả lỗi NOT_IMPLEMENTED rõ ràng; không im lặng bỏ qua.
+- [ ] A6: kiểm AMQP 1.0 `sendMessage` khi credit=0/hết window: trả lỗi lên delivery engine để message
+      ở lại queue; hoàn credit khi `consumeOutgoingWindow` thất bại. Viết test tái hiện trước khi sửa.
 - [ ] MQTT slow consumer: khi `send_queue` đầy liên tục > `mqtt.slow_consumer_timeout` (vd 30s) → ngắt
       client (EMQX force_shutdown), thay vì giữ RAM. QoS0 bị drop đếm vào metrics.
 - [ ] Trần RAM toàn broker: `server.memory_high_watermark` (vd 80% GOMEMLIMIT). Vượt → từ chối CONNECT
@@ -157,7 +186,9 @@ testvm: RAM broker phẳng, consumer bị chặn/đóng đúng cấu hình, các
       có dữ liệu, trả khi rảnh (kiểu "lazy buffer").
 - [ ] Goroutine/conn: đếm goroutine mỗi kết nối (reader, writer, keepalive, …); gộp keepalive vào 1
       timer wheel chung thay vì timer/goroutine riêng.
-- [ ] `max_send_queue_size 1000`: nếu cấp phát kênh/slice đủ 1000 ngay từ đầu → chuyển sang tăng dần.
+- [ ] `max_send_queue_size 1000`: ĐÃ XÁC NHẬN (rà P0-2, M3) kênh `dataCh`+`controlCh` cấp sẵn 1250 ×
+      24 B ≈ 30 KB/conn. Đổi sang hàng đợi tăng dần (slice/ring + cond hoặc kênh nhỏ + overflow) giữ nguyên
+      ngữ nghĩa chặn/ErrSendQueueFull; đo lại heap/conn ở 20K idle.
 - [ ] Session/subscription: intern chuỗi topic/clientid lặp lại; xem lại cấu trúc lưu subscription
       wildcard của loa (mỗi loa vài topic giống mẫu).
 - [ ] Cân nhắc `GOGC`/`GOMEMLIMIT` mặc định trong Dockerfile/manifest theo kết quả đo (09-28: GOMEMLIMIT
