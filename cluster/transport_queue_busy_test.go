@@ -15,6 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// testFull is the error text a full consumer reports.
+const testFull = "full"
+
 func busyDelivery(client, queue, group string, offset uint64) QueueDelivery {
 	d := newQueueDelivery(client, queue, "m", "x")
 	d.Message.BrokerMeta.Queue.GroupID = group
@@ -25,7 +28,7 @@ func busyDelivery(client, queue, group string, offset uint64) QueueDelivery {
 // A full consumer is alive: no retry, no eviction signal, and the circuit stays closed.
 func TestSendRouteQueueMessageBusyKeepsCircuitClosed(t *testing.T) {
 	calls := 0
-	answer := &clusterv1.RouteQueueMessageResponse{Success: false, Error: "full", ConsumerBusy: true}
+	answer := &clusterv1.RouteQueueMessageResponse{Success: false, Error: testFull, ConsumerBusy: true}
 	mock := &mockBrokerClient{
 		routeQueueMessageFn: func(context.Context, *connect.Request[clusterv1.RouteQueueMessageRequest]) (*connect.Response[clusterv1.RouteQueueMessageResponse], error) {
 			calls++
@@ -57,8 +60,8 @@ func TestSendRouteQueueBatchBusyNamesRefused(t *testing.T) {
 				Success:   false,
 				Delivered: 1,
 				Failures: []*clusterv1.RouteQueueBatchError{
-					{Index: 1, ClientId: testWorkerA, Error: "full", ConsumerBusy: true},
-					{Index: 2, ClientId: testWorkerA, Error: "full", ConsumerBusy: true},
+					{Index: 1, ClientId: testWorkerA, Error: testFull, ConsumerBusy: true},
+					{Index: 2, ClientId: testWorkerA, Error: testFull, ConsumerBusy: true},
 				},
 			}), nil
 		},
@@ -89,10 +92,10 @@ func TestQueueBusyErrorOfFiltersByIdentity(t *testing.T) {
 	mine := []QueueDelivery{busyDelivery("c1", "q", "g", 5), busyDelivery("c1", "q", "g", 6)}
 	other := []QueueDelivery{busyDelivery("c2", "q", "g", 5), busyDelivery("c1", "q2", "g", 6), busyDelivery("c1", "q", "g2", 6)}
 
-	err := NewQueueBusyError(other, "full")
+	err := NewQueueBusyError(other, testFull)
 	assert.Empty(t, err.Of(mine), "same offsets of another client, queue or group are not mine")
 
-	err = NewQueueBusyError(append([]QueueDelivery{mine[1]}, other...), "full")
+	err = NewQueueBusyError(append([]QueueDelivery{mine[1]}, other...), testFull)
 	got := err.Of(mine)
 	require.Len(t, got, 1)
 	assert.Equal(t, uint64(6), got[0].Message.BrokerMeta.Queue.Offset)

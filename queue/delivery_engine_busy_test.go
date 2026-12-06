@@ -47,7 +47,7 @@ func TestBusyRest(t *testing.T) {
 		t.Fatalf("busyRest = %v", err)
 	}
 	plain := errors.New("boom")
-	if got := busyRest(plain, rest); got != plain {
+	if got := busyRest(plain, rest); !errors.Is(got, plain) || got.Error() != plain.Error() {
 		t.Fatalf("non-busy error must pass through, got %v", got)
 	}
 }
