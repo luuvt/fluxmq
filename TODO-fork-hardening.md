@@ -158,7 +158,7 @@ connect, kể cả loa idle → ~20% của ~150 KB/conn đo 09-26.
 - [ ] ~~A2: trần `pendingDeliveries` theo số + byte (`amqp.max_pending_deliveries`, gợi ý 1000 / 16 MiB mỗi
       channel). Đầy → `deliverMessage` trả **false** (không nhận) để queue giữ message trong log/PEL thay
       vì copy vào RAM; pub/sub thì drop + đếm metrics. Thay slice bằng ring buffer (sửa luôn A3).
-- [ ] A4: đưa `MaxPELSize` ra config (`queue_manager.max_pel_size`); khi `ErrPELFull` log WARN 1 lần/phút
+- [x] A4 (12-06, `feat/p0-2-consumer-busy` 4ae1cdba3): `queue_manager.max_pending_entries`, WARN 1 lần/phút/group kèm top consumer; metrics để P0-1. Ý ban đầu: đưa `MaxPELSize` ra config (`queue_manager.max_pel_size`); khi `ErrPELFull` log WARN 1 lần/phút
       kèm queue/group/consumer giữ nhiều pending nhất + metrics `fluxmq_group_pel_full_total`.
 - [ ] A5: áp `prefetchSize` (byte) hoặc trả lỗi NOT_IMPLEMENTED rõ ràng; không im lặng bỏ qua.
 - [ ] A6: kiểm AMQP 1.0 `sendMessage` khi credit=0/hết window: trả lỗi lên delivery engine để message
