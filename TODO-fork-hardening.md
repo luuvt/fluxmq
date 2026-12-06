@@ -246,7 +246,9 @@ restore; bản cũ chạy trên data mới thì kẹt consumer, mất message im
 ## P2-6. Cluster: dừng node êm + giảm phụ thuộc etcd
 
 **Bối cảnh.** Mỗi lần restart 1 node: etcd timeout ~5 s → device-control "internal server error" vài
-giây (09-27, dự kiến tương tự đợt d3ec6e4). Pod bị SIGTERM là cắt ngang consumer và kết nối loa.
+giây (09-27). Đợt d3ec6e4 (12-06) đo được: publisher AMQP của service mất ~5 s (13:20:13→13:20:18Z),
+`clients` UpdateState chờ publisher 3 s rồi lỗi → device-control 53 lần 500 trong 1 phút. Node vừa restart
+không nhận lại client nào cho tới khi node khác restart (client không tự cân bằng lại). Pod bị SIGTERM là cắt ngang consumer và kết nối loa.
 
 **Việc.**
 - [ ] Drain khi SIGTERM (trong `terminationGracePeriodSeconds 30`):
@@ -258,6 +260,8 @@ giây (09-27, dự kiến tương tự đợt d3ec6e4). Pod bị SIGTERM là c�
 - [ ] etcd trên đường nóng: rà các lời gọi etcd đồng bộ khi publish/subscribe/connect; chuyển sang cache
       cục bộ + watch, chỉ ghi bất đồng bộ; timeout ngắn + retry có jitter. Đo `fluxmq_etcd_request_*`
       (P0-1) trước.
+- [ ] Cân bằng lại kết nối sau rolling: node mới lên có 0 client (12-06: fluxmq-0 1 conn so với ~276 ở
+      node khác). MQTT 5 server redirect / AMQP connection.close có chọn lọc khi lệch quá X%.
 - [ ] Health: tách `/livez` (tiến trình sống) và `/readyz` (đã join cluster, raft có leader, etcd OK) để
       k8s không gửi traffic vào node chưa sẵn sàng.
 
