@@ -160,8 +160,8 @@ connect, kể cả loa idle → ~20% của ~150 KB/conn đo 09-26.
       vì copy vào RAM; pub/sub thì drop + đếm metrics. Thay slice bằng ring buffer (sửa luôn A3).
 - [x] A4 (12-06, `feat/p0-2-consumer-busy` 4ae1cdba3): `queue_manager.max_pending_entries`, WARN 1 lần/phút/group kèm top consumer; metrics để P0-1. Ý ban đầu: đưa `MaxPELSize` ra config (`queue_manager.max_pel_size`); khi `ErrPELFull` log WARN 1 lần/phút
       kèm queue/group/consumer giữ nhiều pending nhất + metrics `fluxmq_group_pel_full_total`.
-- [ ] A5: áp `prefetchSize` (byte) hoặc trả lỗi NOT_IMPLEMENTED rõ ràng; không im lặng bỏ qua.
-- [ ] A6: kiểm AMQP 1.0 `sendMessage` khi credit=0/hết window: trả lỗi lên delivery engine để message
+- [~] A5: không làm (12-06): RabbitMQ cũng không áp `prefetch_size`; hàng chờ đã trần 16 MiB theo byte (A2). Ý ban đầu: áp `prefetchSize` (byte) hoặc trả lỗi NOT_IMPLEMENTED rõ ràng.
+- [x] A6 (12-06, 67b807a4e, PR #8): ĐÃ XÁC NHẬN `DeliverToClient` luôn trả nil → stream commit qua message; nay trả ErrConsumerBusy/ErrClientNotConnected, hoàn credit. Ý ban đầu: kiểm AMQP 1.0 `sendMessage` khi credit=0/hết window: trả lỗi lên delivery engine để message
       ở lại queue; hoàn credit khi `consumeOutgoingWindow` thất bại. Viết test tái hiện trước khi sửa.
 - [ ] MQTT slow consumer: khi `send_queue` đầy liên tục > `mqtt.slow_consumer_timeout` (vd 30s) → ngắt
       client (EMQX force_shutdown), thay vì giữ RAM. QoS0 bị drop đếm vào metrics.
