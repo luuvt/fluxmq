@@ -163,9 +163,9 @@ connect, kể cả loa idle → ~20% của ~150 KB/conn đo 09-26.
 - [~] A5: không làm (12-06): RabbitMQ cũng không áp `prefetch_size`; hàng chờ đã trần 16 MiB theo byte (A2). Ý ban đầu: áp `prefetchSize` (byte) hoặc trả lỗi NOT_IMPLEMENTED rõ ràng.
 - [x] A6 (12-06, 67b807a4e, PR #8): ĐÃ XÁC NHẬN `DeliverToClient` luôn trả nil → stream commit qua message; nay trả ErrConsumerBusy/ErrClientNotConnected, hoàn credit. Ý ban đầu: kiểm AMQP 1.0 `sendMessage` khi credit=0/hết window: trả lỗi lên delivery engine để message
       ở lại queue; hoàn credit khi `consumeOutgoingWindow` thất bại. Viết test tái hiện trước khi sửa.
-- [ ] MQTT slow consumer: khi `send_queue` đầy liên tục > `mqtt.slow_consumer_timeout` (vd 30s) → ngắt
+- [x] M3 (12-07, 9e45b8515, PR #8): `session.slow_consumer_timeout` — ngắt khi hàng đầy suốt timeout VÀ rút < 1 vòng hàng (consumer nhanh bị bão hoà chỉ drop QoS0, không ngắt); đường giao đều TryWrite nên thực tế không chặn người gọi. Ý ban đầu: khi `send_queue` đầy liên tục > `mqtt.slow_consumer_timeout` (vd 30s) → ngắt
       client (EMQX force_shutdown), thay vì giữ RAM. QoS0 bị drop đếm vào metrics.
-- [ ] Trần RAM toàn broker: `server.memory_high_watermark` (vd 80% GOMEMLIMIT). Vượt → từ chối CONNECT
+- [x] G1 (12-07, 9e45b8515, PR #8): `server.memory_high_watermark`/`memory_low_watermark` theo GOMEMLIMIT, chỉ từ chối CONNECT MQTT (không AMQP: chặn service reconnect làm queue không rút). Ý ban đầu: Trần RAM toàn broker: `server.memory_high_watermark` (vd 80% GOMEMLIMIT). Vượt → từ chối CONNECT
       mới (CONNACK server unavailable / AMQP connection.close 320), ngừng nhận publish QoS0 từ client mới,
       log ERROR. Hết khi xuống dưới 70%. Mục tiêu: suy giảm từ từ thay vì OOM chết cả node.
 - [x] M4 (12-06, 383bb3ab2, PR #8): `session.max_offline_queue_bytes` 16 MiB/client. CÒN: trần `session.max_expiry_interval` (MQTT5 client đặt expiry ~136 năm, queue sống mãi; phải báo lại trong CONNACK) + trần byte toàn broker → gộp G1. Ý ban đầu: Offline queue: `max_offline_queue_size 10000` × `max_sessions 25000` có thể ~vô hạn RAM nếu
