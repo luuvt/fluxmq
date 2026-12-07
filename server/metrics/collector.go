@@ -62,6 +62,7 @@ var (
 	mqttPendingDeferred  = desc("mqtt_pending_deferred_total", "QoS 1/2 deliveries parked in the pending queue, send quota or inflight full.")
 	mqttOfflineOverflow  = desc("mqtt_offline_overflow_total", "Offline queue overflow: evicted (oldest dropped) or rejected (new refused).", "action")
 	mqttOverloadRejects  = desc("mqtt_overload_rejects_total", "CONNECTs refused above the memory high watermark.")
+	mqttRebalanced       = desc("mqtt_rebalance_disconnects_total", "Clients sent to another node by the connection rebalancer.")
 	memoryOverloaded     = desc("memory_overloaded", "1 while new connections are refused above the memory high watermark.")
 
 	queueHead      = desc("queue_head_offset", "Oldest offset still stored in the queue log.", "queue")
@@ -160,7 +161,7 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 		mqttConnections, mqttConnectionsTotal, mqttDisconnections, mqttSessions, mqttSubscriptions,
 		mqttRetained, mqttMessages, mqttPublishes, mqttBytes, mqttErrors, mqttQoS0Dropped,
 		mqttSlowConsumer, mqttQoSDropped, mqttPendingDeferred, mqttOfflineOverflow,
-		mqttOverloadRejects, memoryOverloaded,
+		mqttOverloadRejects, mqttRebalanced, memoryOverloaded,
 		queueHead, queueTail, queueMessages, groupLag, groupCommitted, groupPending, groupConsumers,
 		scrapeErrors,
 		amqpConnections, amqpConnectionsTotal, amqpChannels, amqpConsumers, amqpMessages, amqpBytes,
@@ -322,6 +323,7 @@ func (c *Collector) collectMQTT(ch chan<- prometheus.Metric) {
 	counter(ch, mqttOfflineOverflow, evicted, "evicted")
 	counter(ch, mqttOfflineOverflow, rejected, "rejected")
 	counter(ch, mqttOverloadRejects, s.GetOverloadRejects())
+	counter(ch, mqttRebalanced, s.GetRebalanceDisconnects())
 	gauge(ch, memoryOverloaded, boolGauge(c.broker.Overloaded()))
 }
 

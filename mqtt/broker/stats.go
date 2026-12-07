@@ -49,6 +49,7 @@ type Stats struct {
 	pendingDeferred         atomic.Uint64 // QoS 1/2 deliveries parked in the pending queue, send quota exhausted
 	qosDropped              atomic.Uint64 // QoS 1/2 deliveries dropped with both quota and pending queue full
 	backpressureDisconnects atomic.Uint64 // backpressure-mode subscribers shed for not keeping up
+	rebalanceDisconnects    atomic.Uint64 // clients moved to other nodes by the rebalancer
 }
 
 // NewStats creates a new Stats instance.
@@ -198,6 +199,10 @@ func (s *Stats) GetQoSDropped() uint64 { return s.qosDropped.Load() }
 func (s *Stats) IncrementBackpressureDisconnects() { s.backpressureDisconnects.Add(1) }
 
 func (s *Stats) GetBackpressureDisconnects() uint64 { return s.backpressureDisconnects.Load() }
+
+func (s *Stats) IncrementRebalanceDisconnects() { s.rebalanceDisconnects.Add(1) }
+
+func (s *Stats) GetRebalanceDisconnects() uint64 { return s.rebalanceDisconnects.Load() }
 
 func (s *Stats) GetProtocolErrors() uint64 {
 	return s.protocolErrors.Load()

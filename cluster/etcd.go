@@ -57,6 +57,7 @@ var (
 	ErrTransportNotConfigured     = errors.New("transport not configured")
 	ErrNoMessageHandlerConfigured = errors.New("no message handler configured")
 	ErrNoLocalStoreConfigured     = errors.New("no local store configured")
+	ErrClusterStopped             = errors.New("cluster stopped")
 	ErrSessionOwned               = errors.New("session is owned by another node")
 	ErrSessionOwnershipLost       = errors.New("local session ownership was lost")
 	ErrTakeoverInProgress         = errors.New("session takeover is already in progress")
@@ -698,6 +699,10 @@ func (c *EtcdCluster) NodeID() string {
 type nodeMetadata struct {
 	Version   string    `json:"version"`
 	StartedAt time.Time `json:"started_at"`
+	// Conns and LoadAt are the MQTT connection count last reported by the
+	// rebalancer and when; LoadAt is zero on a node that does not report.
+	Conns  int       `json:"conns,omitempty"`
+	LoadAt time.Time `json:"load_at,omitzero"`
 }
 
 // registerNodeMetadata publishes this node's build version and start time.
@@ -713,6 +718,44 @@ func (c *EtcdCluster) registerNodeMetadata(ctx context.Context) error {
 	}
 
 	return c.putWithSessionLease(ctx, nodesPrefix+c.nodeID, string(value))
+}
+
+// PublishLoad republishes this node's metadata with its MQTT connection count.
+func (c *EtcdCluster) PublishLoad(ctx context.Context, conns int) error {
+	select {
+	case <-c.stopCh:
+		return ErrClusterStopped
+	default:
+	}
+	value, err := json.Marshal(nodeMetadata{
+		Version:   fluxmq.Version,
+		StartedAt: c.startedAt,
+		Conns:     conns,
+		LoadAt:    time.Now(),
+	})
+	if err != nil {
+		return err
+	}
+	return c.putWithSessionLease(ctx, nodesPrefix+c.nodeID, string(value))
+}
+
+// NodeLoads returns every etcd member with the load it last reported, read
+// from the metadata cache without an etcd round-trip.
+func (c *EtcdCluster) NodeLoads() []NodeLoad {
+	members := c.etcd.Server.Cluster().Members()
+	out := make([]NodeLoad, 0, len(members))
+	for _, m := range members {
+		healthy := m.Name == c.nodeID
+		if !healthy && c.transport != nil {
+			healthy = c.transport.HasPeerConnection(m.Name)
+		}
+		nl := NodeLoad{ID: m.Name, Healthy: healthy}
+		if md, ok := c.peerMetadata(m.Name); ok {
+			nl.Conns, nl.ReportedAt = md.Conns, md.LoadAt
+		}
+		out = append(out, nl)
+	}
+	return out
 }
 
 // retryNodeMetadataRegistration keeps publishing this node's metadata until it
