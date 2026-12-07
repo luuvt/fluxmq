@@ -79,6 +79,7 @@ var runtimeSafeFields = map[string]struct{}{
 	// Session — all fields apply only to new sessions, so reload is safe.
 	"Session.MaxSessions":           {},
 	"Session.DefaultExpiryInterval": {},
+	"Session.MaxExpiryInterval":     {},
 	"Session.MaxOfflineQueueSize":   {},
 	"Session.MaxOfflineQueueBytes":  {},
 	"Session.MaxInflightMessages":   {},

@@ -896,6 +896,12 @@ type SessionConfig struct {
 	// 3.x has no way to ask for an expiry.
 	DefaultExpiryInterval uint32 `yaml:"default_expiry_interval"`
 
+	// MaxExpiryInterval caps the Session Expiry Interval a client may ask for,
+	// in seconds; a capped MQTT 5 CONNECT is told the value in its CONNACK.
+	// It also bounds MQTT 3.x persistent sessions when no default is set.
+	// 0 leaves it uncapped.
+	MaxExpiryInterval uint32 `yaml:"max_expiry_interval"`
+
 	// Maximum queued messages per offline client
 	MaxOfflineQueueSize int `yaml:"max_offline_queue_size"`
 
@@ -1954,6 +1960,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Session.MaxSendQueueSize < 0 {
 		return fmt.Errorf("session.max_send_queue_size cannot be negative")
+	}
+	if m := c.Session.MaxExpiryInterval; m > 0 && c.Session.DefaultExpiryInterval > m {
+		return fmt.Errorf("session.default_expiry_interval cannot exceed session.max_expiry_interval")
 	}
 	if c.Session.SlowConsumerTimeout < 0 {
 		return fmt.Errorf("session.slow_consumer_timeout cannot be negative")

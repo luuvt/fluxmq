@@ -226,12 +226,13 @@ broker:
 session:
   max_sessions: 10000
   default_expiry_interval: 300
+  max_expiry_interval: 0         # cap on the Session Expiry Interval a client may ask for, seconds (0 = no cap)
   max_offline_queue_size: 1000
   max_offline_queue_bytes: 16777216
   max_inflight_messages: 256
   max_send_queue_size: 0         # 0 = synchronous writes, >0 = async buffered sends
   disconnect_on_full: false      # when async queue is full: false=block, true=disconnect client
-  slow_consumer_timeout: 0       # disconnect a client whose async queue stays full and undrained this long (0 = off)
+  slow_consumer_timeout: 0s      # disconnect a client whose async queue stays full and undrained this long (0 = off)
   offline_queue_policy: "evict" # evict or reject
   inflight_overflow: 0           # 0 = backpressure, 1 = pending queue
   pending_queue_size: 1000       # per-subscriber buffer depth when inflight_overflow=1
@@ -241,6 +242,7 @@ session:
 | ------------------------- | ------- | ----------------------------------------------------------------------------------------- |
 | `max_sessions`            | `10000` | Maximum concurrent sessions (`>= 1`).                                                     |
 | `default_expiry_interval` | `300`   | Session expiry interval in seconds for a persistent session whose client sets none (MQTT 5 without Session Expiry, MQTT 3.x with `CleanSession=0`). `0` = no default: MQTT 5 sessions end at disconnect; MQTT 3.x persistent sessions never expire. |
+| `max_expiry_interval`     | `0`     | Cap on the Session Expiry Interval, in seconds. An MQTT 5 CONNECT asking for more gets the cap, announced in its CONNACK; DISCONNECT cannot raise it past the cap; MQTT 3.x persistent sessions with no default use it instead of never expiring. Must be ≥ `default_expiry_interval`. `0` = no cap. |
 | `max_offline_queue_size`  | `1000`  | Maximum QoS 1/2 messages buffered for a disconnected client (`>= 10`).                    |
 | `max_offline_queue_bytes` | `16777216` | Maximum topic+payload bytes buffered for a disconnected client (`>= 1024`); `offline_queue_policy` decides what gives way. |
 | `max_inflight_messages`   | `256`   | Per-session inflight window size (unacknowledged outbound messages).                      |

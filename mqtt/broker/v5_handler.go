@@ -138,6 +138,12 @@ func (h *v5Handler) HandleConnect(ctx context.Context, conn core.Connection, pkt
 			sessionExpiry = *p.Properties.SessionExpiryInterval
 		}
 	}
+	// A server that uses another interval tells the client in its CONNACK.
+	var grantedExpiry *uint32
+	if capped := h.broker.CapExpiry(sessionExpiry); capped != sessionExpiry {
+		sessionExpiry = capped
+		grantedExpiry = &capped
+	}
 
 	opts := session.Options{
 		ExternalID:     externalID,
@@ -212,7 +218,7 @@ func (h *v5Handler) HandleConnect(ctx context.Context, conn core.Connection, pkt
 	// CreateSession.
 
 	sessionPresent := !isNew && !cleanStart
-	if err := sendV5ConnAckWithProperties(conn, s, sessionPresent, v5.ConnAckSuccess, sessionMaxQoS); err != nil {
+	if err := sendV5ConnAckWithProperties(conn, s, sessionPresent, v5.ConnAckSuccess, sessionMaxQoS, grantedExpiry); err != nil {
 		s.DisconnectIf(false, epoch, v5.DisconnectUnspecifiedError) //nolint:errcheck // disconnect on failed CONNACK; connection is already broken
 		return err
 	}
@@ -732,7 +738,7 @@ func (h *v5Handler) HandleDisconnect(s *connCtx, pkt packets.ControlPacket) erro
 			s.SetExpiryInterval(0)
 			reasonCode = v5.DisconnectProtocolError
 		default:
-			s.SetExpiryInterval(expiry)
+			s.SetExpiryInterval(h.broker.CapExpiry(expiry))
 		}
 		logAttrs = append(logAttrs, slog.Uint64("session_expiry", uint64(s.Info().ExpiryInterval)))
 	}
@@ -780,7 +786,9 @@ func (h *v5Handler) deliverOfflineMessages(ctx context.Context, s *session.Sessi
 	}
 }
 
-func sendV5ConnAckWithProperties(conn core.Connection, s *session.Session, sessionPresent bool, reasonCode byte, maxQoS byte) error {
+// sessionExpiry, when set, is the interval the server granted in place of the
+// one the client asked for.
+func sendV5ConnAckWithProperties(conn core.Connection, s *session.Session, sessionPresent bool, reasonCode byte, maxQoS byte, sessionExpiry *uint32) error {
 	// Advertise the server's actual inbound Receive Maximum (the bidirectional
 	// inflight store capacity), not the protocol default, so the client does not
 	// send more concurrent QoS 1/2 PUBLISH packets than the broker accepts.
@@ -799,6 +807,7 @@ func sendV5ConnAckWithProperties(conn core.Connection, s *session.Session, sessi
 	if maxQoS < 2 {
 		props.MaxQoS = &maxQoS
 	}
+	props.SessionExpiryInterval = sessionExpiry
 
 	ack := &v5.ConnAck{
 		FixedHeader:    packets.FixedHeader{PacketType: packets.ConnAckType},
