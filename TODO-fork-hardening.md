@@ -81,26 +81,44 @@ broker, không thêm phụ thuộc hạ tầng mới bắt buộc).
 `kubectl top` + script tự viết (`deploy_aiot/docker/k8s/scripts/fluxmq-queue-snapshot.py`). Prod không có
 collector OTLP nên metrics hiện có là vô dụng.
 
-**Việc.**
-- [ ] Thêm exporter Prometheus (pull) cho OTel meter: `go.opentelemetry.io/otel/exporters/prometheus`,
-      phục vụ `/metrics` trên cổng admin/health sẵn có (không mở cổng mới). Config:
-      `server.metrics_prometheus: true` (độc lập với OTLP push).
-- [ ] Bổ sung chỉ số queue (quan trọng nhất cho aiot_cloud):
-  - `fluxmq_queue_tail{queue}`, `fluxmq_queue_bytes{queue}`
-  - `fluxmq_group_lag{queue,group}` = tail − committed
-  - `fluxmq_group_consumers{queue,group}`
-  - `fluxmq_consumer_unacked{queue,group}` (gộp theo group, KHÔNG nhãn clientid để tránh bùng cardinality)
-  - `fluxmq_redeliveries_total{queue,reason}` (nack, visibility timeout, reconnect, owner steal)
-  - `fluxmq_queue_route_errors_total{reason}` (vd "remote routing failed")
-- [ ] Chỉ số runtime/cluster: `go_memstats_*` (exporter có sẵn), `fluxmq_raft_apply_latency_seconds`,
-      `fluxmq_raft_leader{group}`, `fluxmq_etcd_request_duration_seconds{op}`, `fluxmq_etcd_errors_total`.
-- [ ] Chỉ số MQTT bổ sung: `fluxmq_mqtt_send_queue_dropped_total`, `fluxmq_mqtt_inflight_overflow_total`,
-      `fluxmq_offline_queue_messages` (tổng), `fluxmq_slow_consumer_disconnects_total` (sau P0-2).
-- [ ] pprof: `server.pprof_enabled` (mặc định false), mount `/debug/pprof/*` trên cổng admin chỉ bind
-      127.0.0.1 → dùng qua `kubectl port-forward`/`exec`. Không cần nhánh debug riêng nữa.
-- [ ] Trace theo clientid: admin API `POST /trace {client_id, duration}` → log mức DEBUG mọi packet
-      in/out của client đó trong khoảng thời gian (giới hạn 5 trace đồng thời, tự tắt). Thay cho việc bật
-      DEBUG toàn broker khi điều tra "loa không nhận lệnh".
+**Việc.** Code xong 12-07 trên nhánh `feat/p0-1-prometheus` (từ main 0351baf66). Còn race toàn bộ, lint,
+smoke trên cụm 3 node rồi mới commit/PR. Có 3 chỗ làm khác dự kiến ban đầu:
+- [x] `/metrics` dạng Prometheus trên cổng health (8081), bật bằng `server.metrics_prometheus: true`.
+      **Khác dự kiến:** dùng `prometheus/client_golang` với collector đọc trạng thái lúc scrape
+      (`server/metrics`), không dùng exporter OTel. Như vậy đường xử lý message không phải gắn thêm đo
+      đếm, và metrics độc lập với OTLP.
+- [x] Queue: `queue_head_offset`/`queue_tail_offset`/`queue_messages{queue}`;
+      `group_lag`/`group_committed_offset`/`group_pending`/`group_consumers{queue,group}`.
+      Không có nhãn clientid.
+- [~] Redelivery: `queue_operations_total{op}` (claim, steal, ack, nack, reject, dead_letter,
+      dead_letter_failure), `queue_poison_pending{destination}`, `queue_pel_high_water`,
+      `queue_capture_errors_total`. Lấy từ `consumer.Metrics` có sẵn. **Chưa có:** nhãn theo queue,
+      và `queue_route_errors_total`.
+- [x] AMQP 0.9.1: connections, channels, consumers, messages/bytes, **`amqp_unacked`** (dấu hiệu sự cố 11-08),
+      `amqp_pending`, `amqp_pending_bytes`.
+- [~] Runtime và cluster:
+  - đã có: `go_*`, `process_*`, `cluster_nodes{healthy}`, `cluster_etcd_leader`, và theo từng group
+    `raft_leader`, `raft_state`, `raft_term`, `raft_commit_index`, `raft_applied_index`,
+    `raft_fsm_pending`, `raft_last_contact_seconds`, `raft_peers`;
+  - **chưa có:** `raft_apply_latency_seconds`, `etcd_request_duration_seconds` (cần đo trên đường gọi).
+- [x] MQTT:
+  - `mqtt_qos0_dropped_total`;
+  - `mqtt_qos_dropped_total`: với `inflight_overflow: 1` (prod), khi cả quota lẫn pending queue đều đầy,
+    QoS 1/2 trước đây bị **bỏ im lặng**;
+  - `mqtt_pending_deferred_total`, `mqtt_offline_overflow_total{action=evicted|rejected}`;
+  - `mqtt_slow_consumer_disconnects_total{reason=send_queue|inflight}`;
+  - `mqtt_overload_rejects_total`, `memory_overloaded`;
+  - chưa có gauge tổng offline queue.
+- [x] pprof: **khác dự kiến**, mở listener riêng qua `server.pprof_addr` (vd `127.0.0.1:6060`, rỗng = tắt);
+      cảnh báo khi bind ra ngoài loopback.
+- [x] Trace theo clientid: `GET/POST/DELETE /api/v1/trace` trên admin API (8082).
+  - Mỗi packet ghi một dòng `mqtt_trace` mức **INFO**, vì prod chạy log level info.
+  - Không ghi payload/username/password; có test bảo đảm điều này, vì `String()` của CONNECT có in mật khẩu.
+  - Tối đa 16 client, 30 phút; tự gắn lại khi client reconnect; chỉ trên node đang giữ kết nối.
+- [x] Phía aiot_cloud: deploy_aiot nhánh `feat/prometheus-fluxmq` (42e2d3e, chưa apply).
+  - Gồm 1 Prometheus nhỏ và 9 rule: unacked, lag, group mất consumer, watermark, mất tin MQTT,
+    slow consumer, raft không leader, raft apply chậm, target down.
+  - Chưa có Alertmanager/mail.
 
 **Xong khi.** `curl <cổng admin>/metrics` trên pod trả đủ các nhóm trên; lag group `m`/`events` đọc được không
 cần script; overhead CPU < 2% ở bench 10K (so với tắt).
@@ -176,6 +194,34 @@ testvm: RAM broker phẳng, consumer bị chặn/đóng đúng cấu hình, các
 
 **Test.** `integration/` thêm: no-ack consumer, slow MQTT subscriber (đọc socket chậm), memory watermark
 (giả lập bằng GOMEMLIMIT nhỏ). Race toàn bộ.
+
+**Soak 12-07 (testvm `~/work/s1207.sh`, PR #8 đã merge → main 0351baf66).**
+- Tái hiện 11-08 (một consumer AMQP không ack, một consumer prefetch 10, một consumer khoẻ):
+  d3ec6e4 rò +4,1 MiB/phút; 0351baf +0,55 MiB/phút trong 60 phút. Cả hai 0 restart, 0 ERROR.
+- t13, t30×3, soak 60', t2: ĐẠT.
+- bench 10K: cuối cùng đủ 10000/10000. Nhưng trong lúc ramp, connect chậm (p50 4–12 s, 8522 lần quá
+  timeout), trong khi bản cũ 12-05 ramp 500 conn/s, 0 lỗi. Đang chạy A/B để xác minh.
+- Deploy: deploy_aiot nhánh `chore/fluxmq-0351baf` (runbook `docs/UPGRADE-fluxmq-0351baf.md`).
+  - Khoá config mới được chèn trong initContainer, không đưa vào configmap, vì d3ec6e4 nạp config
+    `KnownFields(true)`: gặp khoá lạ là không khởi động.
+
+**Phát hiện: `cluster.transport.route_batch_max_delay: 50ms` ở prod** (chép từ mẫu
+`deployments/cluster`; code mặc định 5 ms).
+- AMQP pub/sub tới subscriber ở node khác đi `RoutePublish` QoS1 → `forwardBatcher.Enqueue` chờ flush.
+  Một publisher tuần tự không bao giờ lấp đầy lô, nên mỗi tin chờ trọn 50 ms → ~20 tin/s mỗi kết nối.
+- aiot_cloud `PublishMQTT` (downlink loa) và `m/...` đi đường này.
+- Đo 0351baf:
+
+  | | 50 ms | 5 ms |
+  |---|---|---|
+  | Publisher | ~56 tin/s, đứng từng đợt 30 s | ~190 tin/s |
+  | Consumer nhận | 86% | 100% |
+  | Publisher mất kết nối (heartbeat timeout, mất tin trong buffer) | 8 lần | 0 lần |
+
+- [ ] Prod: đổi 5 ms (đề xuất gộp vào lần nâng 0351baf).
+- [ ] Code: batcher "flush ngay khi không có lô nào đang bay" để publisher tuần tự chỉ tốn RTT.
+  Đụng thiết kế `TestNodeBatcherFlushBySize`/`ByDelay`, nên làm thành tuỳ chọn.
+- [ ] Sửa mẫu `deployments/cluster/config/*.yaml` về 5 ms.
 
 ---
 
