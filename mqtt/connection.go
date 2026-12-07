@@ -6,6 +6,7 @@ package mqtt
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -32,6 +33,9 @@ var (
 	ErrCannotEncodeNilPacket      = errors.New("cannot encode nil packet")
 	ErrSendQueueFull              = errors.New("send queue full")
 	ErrPacketReadStalled          = errors.New("packet read stalled")
+	// ErrSlowConsumer wraps ErrSendQueueFull so callers that treat a full
+	// queue as backpressure keep working; the connection is already closed.
+	ErrSlowConsumer = fmt.Errorf("%w: slow consumer disconnected", ErrSendQueueFull)
 )
 
 const (
@@ -112,6 +116,12 @@ type connection struct {
 	disconnectOnFull bool
 	closed           atomic.Bool
 
+	slowTimeout  time.Duration // 0 = never disconnect a reader that cannot keep up
+	fullSince    atomic.Int64  // UnixNano when the current full streak started; 0 = none
+	streakBase   atomic.Uint64 // dequeued count when the streak started
+	dequeued     atomic.Uint64 // data packets taken by the send loop
+	slowConsumer atomic.Bool   // closed because the send queue stayed full past slowTimeout
+
 	lastActivity atomic.Int64 // UnixNano timestamp; updated lock-free by Touch()
 
 	onDisconnect func(graceful bool)
@@ -140,6 +150,79 @@ func WithWriteTimeout(d time.Duration) ConnOption {
 			c.writeTimeout = d
 		}
 	}
+}
+
+// WithSlowConsumerTimeout closes the connection when its data send queue has
+// stayed full for longer than d while the peer drained less than one queue's
+// worth, so a subscriber that has all but stopped reading is cut off instead
+// of holding a full queue indefinitely. A value <= 0 disables it. Only
+// asynchronous (queued) connections use it.
+func WithSlowConsumerTimeout(d time.Duration) ConnOption {
+	return func(c *connection) {
+		if d > 0 {
+			c.slowTimeout = d
+		}
+	}
+}
+
+// SlowConsumer reports whether the connection was closed by the slow consumer
+// timeout.
+func (c *connection) SlowConsumer() bool {
+	return c.slowConsumer.Load()
+}
+
+// SlowConsumer reports whether conn was closed by the slow consumer timeout.
+func SlowConsumer(conn any) bool {
+	sc, ok := conn.(interface{ SlowConsumer() bool })
+	return ok && sc.SlowConsumer()
+}
+
+// noteAccepted ends the full streak once the queue has drained to half. A
+// reader that frees one slot at a time stays in it.
+func (c *connection) noteAccepted() {
+	if c.slowTimeout > 0 && c.fullSince.Load() != 0 && len(c.dataCh) <= cap(c.dataCh)/2 {
+		c.fullSince.Store(0)
+	}
+}
+
+// noteDequeued counts a data packet taken by the send loop.
+func (c *connection) noteDequeued() {
+	if c.slowTimeout > 0 {
+		c.dequeued.Add(1)
+	}
+}
+
+// noteFull records a refused write and closes the connection once the queue
+// has stayed full past slowTimeout while the send loop drained less than one
+// queue's worth: a reader that keeps up but is offered more than it can take
+// is not slow, only dropped. It reports whether it closed it.
+func (c *connection) noteFull() bool {
+	if c.slowTimeout <= 0 {
+		return false
+	}
+	now := time.Now().UnixNano()
+	since := c.fullSince.Load()
+	if since == 0 {
+		if c.fullSince.CompareAndSwap(0, now) {
+			c.streakBase.Store(c.dequeued.Load())
+		}
+		return false
+	}
+	if time.Duration(now-since) < c.slowTimeout {
+		return false
+	}
+	if done := c.dequeued.Load(); done-c.streakBase.Load() >= uint64(cap(c.dataCh)) {
+		// Progressing: start a new window.
+		c.streakBase.Store(done)
+		c.fullSince.Store(now)
+		return false
+	}
+	if !c.slowConsumer.CompareAndSwap(false, true) {
+		return false
+	}
+	c.markClosed()
+	c.closeSocket()
+	return true
 }
 
 // deadlineWriter stamps the connection's write timeout on every socket write.
@@ -309,6 +392,7 @@ func (c *connection) WriteDataPacket(pkt packets.ControlPacket, onSent func()) e
 	if c.disconnectOnFull {
 		select {
 		case c.dataCh <- item:
+			c.noteAccepted()
 			return nil
 		case <-c.closeCh:
 			pkt.Release()
@@ -323,6 +407,7 @@ func (c *connection) WriteDataPacket(pkt packets.ControlPacket, onSent func()) e
 
 	select {
 	case c.dataCh <- item:
+		c.noteAccepted()
 		return nil
 	case <-c.closeCh:
 		pkt.Release()
@@ -347,16 +432,21 @@ func (c *connection) TryWriteDataPacket(pkt packets.ControlPacket, onSent func()
 	item := sendItem{pkt: pkt, onSent: onSent}
 	select {
 	case c.dataCh <- item:
+		c.noteAccepted()
 		return nil
 	case <-c.closeCh:
 		pkt.Release()
 		return net.ErrClosed
 	default:
+		pkt.Release()
 		if c.disconnectOnFull {
 			c.markClosed()
 			c.closeSocket()
+			return ErrSendQueueFull
 		}
-		pkt.Release()
+		if c.noteFull() {
+			return ErrSlowConsumer
+		}
 		return ErrSendQueueFull
 	}
 }
@@ -425,6 +515,7 @@ func (c *connection) sendLoop() {
 				c.drainControlOnClose(w, &pending)
 				return
 			case item := <-c.dataCh:
+				c.noteDequeued()
 				if !c.doPack(w, item, &pending) {
 					return
 				}
@@ -456,6 +547,7 @@ func (c *connection) sendLoop() {
 			}
 			select {
 			case item := <-c.dataCh:
+				c.noteDequeued()
 				if !c.doPack(w, item, &pending) {
 					return
 				}
@@ -485,6 +577,7 @@ func (c *connection) sendLoop() {
 				return
 			}
 		case item := <-c.dataCh:
+			c.noteDequeued()
 			if !c.doPack(w, item, &pending) {
 				return
 			}

@@ -82,7 +82,8 @@ func (b *Broker) runSession(ctx context.Context, handler protocolHandler, s *ses
 			// Real error (EOF, connection closed, etc.). Only count it as a
 			// packet error on the live connection: a superseded goroutine's
 			// read fails because its own socket was closed by the takeover.
-			if !errors.Is(err, io.EOF) && !errors.Is(err, session.ErrNotConnected) && cc.current() {
+			slow := b.noteSlowConsumer(s, conn)
+			if !slow && !errors.Is(err, io.EOF) && !errors.Is(err, session.ErrNotConnected) && cc.current() {
 				b.telemetry.stats.IncrementPacketErrors()
 			}
 			b.telemetry.stats.DecrementConnections()
@@ -131,7 +132,7 @@ func (b *Broker) runSession(ctx context.Context, handler protocolHandler, s *ses
 			// Only a live connection's dispatch failure is a protocol error.
 			// A superseded goroutine's handler write fails against its own
 			// closed socket; that is expected teardown, not a protocol error.
-			if cc.current() {
+			if !b.noteSlowConsumer(s, conn) && cc.current() {
 				b.telemetry.stats.IncrementProtocolErrors()
 			}
 			b.telemetry.stats.DecrementConnections()
@@ -322,4 +323,16 @@ func (b *Broker) Close() error {
 	}
 
 	return nil
+}
+
+// noteSlowConsumer logs and counts a connection closed by the slow consumer
+// timeout, and reports whether it was one.
+func (b *Broker) noteSlowConsumer(s *session.Session, conn core.Connection) bool {
+	if !core.SlowConsumer(conn) {
+		return false
+	}
+	b.telemetry.stats.IncrementSlowConsumerDisconnects()
+	b.telemetry.logger.Warn("mqtt_slow_consumer_disconnected",
+		"client_id", s.ID, "remote", conn.RemoteAddr().String())
+	return true
 }

@@ -49,6 +49,7 @@ import (
 	"github.com/absmach/fluxmq/server/coap"
 	"github.com/absmach/fluxmq/server/health"
 	"github.com/absmach/fluxmq/server/http"
+	"github.com/absmach/fluxmq/server/memguard"
 	"github.com/absmach/fluxmq/server/otel"
 	"github.com/absmach/fluxmq/server/tcp"
 	"github.com/absmach/fluxmq/server/websocket"
@@ -736,6 +737,13 @@ func main() {
 
 	b.SetClientRateLimiter(rateLimitManager)
 
+	if guard := memguard.New(cfg.Server.MemoryHighWatermark, cfg.Server.MemoryLowWatermark, logger); guard != nil {
+		guardCtx, guardCancel := context.WithCancel(context.Background())
+		defer guardCancel()
+		go guard.Run(guardCtx)
+		b.SetOverloadGuard(guard)
+	}
+
 	if cfg.RateLimit.Enabled {
 		slog.Info("Rate limiting enabled",
 			slog.Bool("connection", cfg.RateLimit.Connection.Enabled),
@@ -1176,6 +1184,7 @@ func main() {
 			WriteTimeout:         slot.cfg.WriteTimeout,
 			SendQueueSize:        cfg.Session.MaxSendQueueSize,
 			DisconnectOnFull:     cfg.Session.DisconnectOnFull,
+			SlowConsumerTimeout:  cfg.Session.SlowConsumerTimeout,
 			ProtocolVersion:      protocolVersionForMode(slot.cfg.Protocol),
 			MaxPacketSize:        maxMQTTPacketSize(cfg.Broker.MaxMessageSize),
 			RequireMQTTTwoFactor: slot.name == listenerMTLS,

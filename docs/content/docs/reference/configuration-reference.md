@@ -135,6 +135,8 @@ server:
   admin_api_addr: ":8082" # Admin API (HTTP + Connect/gRPC queue service); empty disables
 
   shutdown_timeout: "30s"
+  memory_high_watermark: 0       # fraction of GOMEMLIMIT; above it new MQTT CONNECTs are refused (0 = off)
+  memory_low_watermark: 0        # refusals stop below this fraction (0 = high - 0.1)
 ```
 
 ### Listener Fields
@@ -167,6 +169,8 @@ These apply to listener blocks (for example `server.mqtt.tcp.v3`, `server.mqtt.w
 | `otel_trace_sample_rate` | `0.1`            | Trace sampling ratio in `[0.0, 1.0]`.                             |
 | `admin_api_addr`         | `:8082`          | Admin API bind address. Set empty string to disable the listener. |
 | `shutdown_timeout`       | `30s`            | Graceful server shutdown timeout.                                 |
+| `memory_high_watermark`  | `0`              | Fraction of `GOMEMLIMIT` above which new MQTT CONNECTs get CONNACK server unavailable (v3) / server busy (v5). Connected clients are untouched. `0` disables; also off when `GOMEMLIMIT` is unset. |
+| `memory_low_watermark`   | `0`              | Fraction below which connections are accepted again. `0` = high − 0.1. |
 
 ### TLS / DTLS Settings
 
@@ -227,6 +231,7 @@ session:
   max_inflight_messages: 256
   max_send_queue_size: 0         # 0 = synchronous writes, >0 = async buffered sends
   disconnect_on_full: false      # when async queue is full: false=block, true=disconnect client
+  slow_consumer_timeout: 0       # disconnect a client whose async queue stays full and undrained this long (0 = off)
   offline_queue_policy: "evict" # evict or reject
   inflight_overflow: 0           # 0 = backpressure, 1 = pending queue
   pending_queue_size: 1000       # per-subscriber buffer depth when inflight_overflow=1
@@ -241,6 +246,7 @@ session:
 | `max_inflight_messages`   | `256`   | Per-session inflight window size (unacknowledged outbound messages).                      |
 | `max_send_queue_size`     | `0`     | Per-connection async send queue depth. `0` = synchronous writes.                          |
 | `disconnect_on_full`      | `false` | Async send queue full behavior: `false` = block/backpressure, `true` = disconnect client. |
+| `slow_consumer_timeout`   | `0`     | Disconnect a client whose async send queue refused deliveries for this long while draining less than one queue's worth. A reader that keeps up but is offered more than it can take only has QoS 0 dropped. `0` disables; minimum `1s`. |
 | `offline_queue_policy`    | `evict` | `evict` drops oldest when full; `reject` drops newest incoming message.                   |
 | `inflight_overflow`       | `0`     | Inflight full behavior: `0` = backpressure; `1` = per-subscriber pending queue.           |
 | `pending_queue_size`      | `1000`  | Pending queue depth when `inflight_overflow=1` (must be `>= 1`).                          |

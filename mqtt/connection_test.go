@@ -673,3 +673,40 @@ type dummyAddr string
 
 func (d dummyAddr) Network() string { return "tcp" }
 func (d dummyAddr) String() string  { return string(d) }
+
+func TestTryWriteDataPacket_SlowConsumerTimeout(t *testing.T) {
+	rc := newRecordingConn(true)
+	conn := core.NewConnection(rc, 1, false, core.WithSlowConsumerTimeout(50*time.Millisecond))
+	defer rc.unblockWrites()
+
+	require.NoError(t, conn.TryWriteDataPacket(publishPacket(1), nil))
+	rc.awaitWriteStart(t)
+	require.NoError(t, conn.TryWriteDataPacket(publishPacket(2), nil))
+
+	// First refusal starts the streak without closing.
+	require.ErrorIs(t, conn.TryWriteDataPacket(publishPacket(3), nil), core.ErrSendQueueFull)
+	require.False(t, core.SlowConsumer(conn))
+
+	time.Sleep(60 * time.Millisecond)
+	err := conn.TryWriteDataPacket(publishPacket(4), nil)
+	require.ErrorIs(t, err, core.ErrSlowConsumer)
+	require.ErrorIs(t, err, core.ErrSendQueueFull, "callers treating a full queue as backpressure must still match")
+	require.True(t, core.SlowConsumer(conn))
+	require.ErrorIs(t, conn.TryWriteDataPacket(publishPacket(5), nil), net.ErrClosed)
+}
+
+func TestTryWriteDataPacket_SlowConsumerDisabledByDefault(t *testing.T) {
+	rc := newRecordingConn(true)
+	conn := core.NewConnection(rc, 1, false)
+	defer rc.unblockWrites()
+
+	require.NoError(t, conn.TryWriteDataPacket(publishPacket(1), nil))
+	rc.awaitWriteStart(t)
+	require.NoError(t, conn.TryWriteDataPacket(publishPacket(2), nil))
+	require.ErrorIs(t, conn.TryWriteDataPacket(publishPacket(3), nil), core.ErrSendQueueFull)
+	time.Sleep(20 * time.Millisecond)
+	err := conn.TryWriteDataPacket(publishPacket(4), nil)
+	require.ErrorIs(t, err, core.ErrSendQueueFull)
+	require.NotErrorIs(t, err, core.ErrSlowConsumer)
+	require.False(t, core.SlowConsumer(conn))
+}

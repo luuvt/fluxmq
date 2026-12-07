@@ -46,7 +46,10 @@ type Config struct {
 	IPRateLimiter    IPRateLimiter // Optional IP-based rate limiter
 	SendQueueSize    int
 	DisconnectOnFull bool
-	ProtocolVersion  int
+	// SlowConsumerTimeout closes a connection whose send queue stays full this
+	// long. 0 disables it.
+	SlowConsumerTimeout time.Duration
+	ProtocolVersion     int
 	// MaxPacketSize bounds an inbound MQTT packet's remaining length. The limit
 	// is applied from the fixed header, before the body is buffered, so an
 	// unauthenticated peer cannot reserve memory by advertising a large length.
@@ -318,7 +321,8 @@ func (s *Server) handleConnection(connCtx context.Context, conn net.Conn) {
 	// socket write by the connection itself.
 	hc = core.NewConnectionWithVersion(conn, s.config.SendQueueSize, s.config.DisconnectOnFull, s.config.ProtocolVersion,
 		core.WithMaxPacketSize(s.config.MaxPacketSize),
-		core.WithWriteTimeout(s.config.WriteTimeout))
+		core.WithWriteTimeout(s.config.WriteTimeout),
+		core.WithSlowConsumerTimeout(s.config.SlowConsumerTimeout))
 	broker.HandleConnection(handlerCtx, s.handler, hc)
 
 	s.config.Logger.Debug("connection closed",

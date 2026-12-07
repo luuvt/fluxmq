@@ -26,6 +26,11 @@ func (c *cancelOnCloseConnection) Transport() core.Transport {
 	return core.TransportOf(c.Connection)
 }
 
+// SlowConsumer preserves the slow consumer flag through the lifetime wrapper.
+func (c *cancelOnCloseConnection) SlowConsumer() bool {
+	return core.SlowConsumer(c.Connection)
+}
+
 func (c *cancelOnCloseConnection) Close() error {
 	c.cancel()
 	return c.Connection.Close()
@@ -63,6 +68,12 @@ func HandleConnection(ctx context.Context, broker *Broker, conn core.Connection)
 			conn.Close()
 			return
 		}
+		if broker.Overloaded() {
+			broker.telemetry.stats.IncrementOverloadRejects()
+			sendV3ConnAck(conn, false, v3.ConnAckServerUnavailable) //nolint:errcheck // best-effort rejection reply before closing
+			conn.Close()
+			return
+		}
 		handler := newV3Handler(broker)
 		handler.HandleConnect(ctx, conn, p3) //nolint:errcheck // handler manages connection lifecycle
 		return
@@ -73,6 +84,12 @@ func HandleConnection(ctx context.Context, broker *Broker, conn core.Connection)
 		if p5.ProtocolVersion != 5 {
 			broker.telemetry.stats.IncrementProtocolErrors()
 			sendV5ConnAck(conn, false, v5.ConnAckUnsupportedProtocolVersion, nil) //nolint:errcheck // best-effort rejection reply before closing
+			conn.Close()
+			return
+		}
+		if broker.Overloaded() {
+			broker.telemetry.stats.IncrementOverloadRejects()
+			sendV5ConnAck(conn, false, v5.ConnAckServerBusy, nil) //nolint:errcheck // best-effort rejection reply before closing
 			conn.Close()
 			return
 		}

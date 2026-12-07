@@ -659,6 +659,13 @@ type ServerConfig struct {
 
 	// Admin API server (HTTP + Connect/gRPC). Empty disables the listener.
 	AdminAPIAddr string `yaml:"admin_api_addr"`
+
+	// MemoryHighWatermark is a fraction of GOMEMLIMIT. Above it the broker
+	// refuses new MQTT connections until memory falls below MemoryLowWatermark.
+	// 0 disables the guard; it also stays off when no memory limit is set.
+	MemoryHighWatermark float64 `yaml:"memory_high_watermark"`
+	// MemoryLowWatermark is where refusals stop. 0 means high - 0.1.
+	MemoryLowWatermark float64 `yaml:"memory_low_watermark"`
 }
 
 // MQTTTCPListenerConfig holds TCP listener configuration.
@@ -909,6 +916,11 @@ type SessionConfig struct {
 	// DisconnectOnFull controls behavior when send queue is full in async mode.
 	// false blocks the producer (backpressure), true disconnects the slow client.
 	DisconnectOnFull bool `yaml:"disconnect_on_full"`
+
+	// SlowConsumerTimeout disconnects a client whose send queue stayed full
+	// this long while it drained less than one queue's worth. 0 disables it.
+	// Async send queues only.
+	SlowConsumerTimeout time.Duration `yaml:"slow_consumer_timeout"`
 
 	// InflightOverflow controls what happens when a subscriber's inflight window
 	// (bounded by ReceiveMaximum) is full during fan-out.
@@ -1942,6 +1954,20 @@ func (c *Config) Validate() error {
 	}
 	if c.Session.MaxSendQueueSize < 0 {
 		return fmt.Errorf("session.max_send_queue_size cannot be negative")
+	}
+	if c.Session.SlowConsumerTimeout < 0 {
+		return fmt.Errorf("session.slow_consumer_timeout cannot be negative")
+	}
+	if c.Session.SlowConsumerTimeout > 0 && c.Session.SlowConsumerTimeout < time.Second {
+		return fmt.Errorf("session.slow_consumer_timeout must be at least 1s or 0 to disable")
+	}
+	if h, l := c.Server.MemoryHighWatermark, c.Server.MemoryLowWatermark; h != 0 || l != 0 {
+		if h <= 0 || h >= 1 {
+			return fmt.Errorf("server.memory_high_watermark must be in (0, 1) or 0 to disable")
+		}
+		if l < 0 || (l != 0 && l >= h) {
+			return fmt.Errorf("server.memory_low_watermark must be below server.memory_high_watermark")
+		}
 	}
 	if c.Session.InflightOverflow != InflightOverflowBackpressure && c.Session.InflightOverflow != InflightOverflowQueue {
 		return fmt.Errorf("session.inflight_overflow must be 0 (backpressure) or 1 (queue)")
