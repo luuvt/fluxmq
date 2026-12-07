@@ -302,8 +302,20 @@ giây (09-27). Đợt d3ec6e4 (12-06) đo được: publisher AMQP của service
 `clients` UpdateState chờ publisher 3 s rồi lỗi → device-control 53 lần 500 trong 1 phút. Node vừa restart
 không nhận lại client nào cho tới khi node khác restart (client không tự cân bằng lại). Pod bị SIGTERM là cắt ngang consumer và kết nối loa.
 
+**Đo 12-07 (testvm, `~/work/drain/drain.sh`, 3 node + nginx như prod, 3000 thiết bị + AMQP pub/sub):**
+- Broker dừng đã nhanh: SIGTERM → thoát ~3,3 s. etcd nhúng tự chuyển leader. Nếu nginx chọn trúng node
+  sống thì reconnect mất 7–9 ms, dù node bị dừng là leader etcd hay leader raft.
+- **Gốc sự cố ~5 s là nginx.** `random two least_conn` ưu tiên đúng pod vừa restart (0 conn), DNS headless
+  vẫn trả IP chết, nên nginx phải chờ hết `proxy_connect_timeout` (MQTT 10s, AMQP không đặt = 60s).
+  Với timeout cũ: 4/6 lần ~450 thiết bị reconnect p50 3,4 s, publisher AMQP lỗi 601 tin. Với timeout 1s:
+  4/4 lần p50 9 ms, 0 lỗi. Đã sửa ở deploy_aiot `fix/nginx-fluxmq-connect-timeout` d3914c7, CHƯA apply.
+- Vì vậy drain trong broker giá trị thấp hơn dự kiến. Hoãn tới khi số kết nối lớn (bão reconnect).
+
 **Việc.**
-- [ ] Drain khi SIGTERM (trong `terminationGracePeriodSeconds 30`):
+- [x] Health `/livez` + `/readyz` (PR #10). Prod đang dùng `/ready` cho cả liveness → đổi khi deploy.
+- [x] Cân bằng lại kết nối: `cluster.rebalance` (PR #11, mặc định tắt). testvm: node restart từ 0 lên
+      819/1091/1090 sau 2 vòng, 0 lỗi thiết bị.
+- [ ] (hoãn) Drain khi SIGTERM (trong `terminationGracePeriodSeconds 30`):
   1. ngừng nhận kết nối mới, báo readiness = false;
   2. chuyển quyền sở hữu consumer group/raft leader sang node khác (leadership transfer);
   3. MQTT 5: gửi DISCONNECT reason 0x9C (use another server) / 0x8B (server shutting down);
@@ -312,10 +324,6 @@ không nhận lại client nào cho tới khi node khác restart (client không 
 - [ ] etcd trên đường nóng: rà các lời gọi etcd đồng bộ khi publish/subscribe/connect; chuyển sang cache
       cục bộ + watch, chỉ ghi bất đồng bộ; timeout ngắn + retry có jitter. Đo `fluxmq_etcd_request_*`
       (P0-1) trước.
-- [ ] Cân bằng lại kết nối sau rolling: node mới lên có 0 client (12-06: fluxmq-0 1 conn so với ~276 ở
-      node khác). MQTT 5 server redirect / AMQP connection.close có chọn lọc khi lệch quá X%.
-- [ ] Health: tách `/livez` (tiến trình sống) và `/readyz` (đã join cluster, raft có leader, etcd OK) để
-      k8s không gửi traffic vào node chưa sẵn sàng.
 
 **Xong khi.** Rolling 3 node trên testvm với 21 client service giả lập: 0 lỗi phía client ngoài retry;
 t13 không tăng trùng.
