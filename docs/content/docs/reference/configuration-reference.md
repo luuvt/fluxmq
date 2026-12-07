@@ -135,6 +135,8 @@ server:
   admin_api_addr: ":8082" # Admin API (HTTP + Connect/gRPC queue service); empty disables
 
   shutdown_timeout: "30s"
+  memory_high_watermark: 0       # fraction of GOMEMLIMIT; above it new MQTT CONNECTs are refused (0 = off)
+  memory_low_watermark: 0        # refusals stop below this fraction (0 = high - 0.1)
 ```
 
 ### Listener Fields
@@ -167,6 +169,8 @@ These apply to listener blocks (for example `server.mqtt.tcp.v3`, `server.mqtt.w
 | `otel_trace_sample_rate` | `0.1`            | Trace sampling ratio in `[0.0, 1.0]`.                             |
 | `admin_api_addr`         | `:8082`          | Admin API bind address. Set empty string to disable the listener. |
 | `shutdown_timeout`       | `30s`            | Graceful server shutdown timeout.                                 |
+| `memory_high_watermark`  | `0`              | Fraction of `GOMEMLIMIT` above which new MQTT CONNECTs get CONNACK server unavailable (v3) / server busy (v5). Connected clients are untouched. `0` disables; also off when `GOMEMLIMIT` is unset. |
+| `memory_low_watermark`   | `0`              | Fraction below which connections are accepted again. `0` = high − 0.1. |
 
 ### TLS / DTLS Settings
 
@@ -222,10 +226,13 @@ broker:
 session:
   max_sessions: 10000
   default_expiry_interval: 300
+  max_expiry_interval: 0         # cap on the Session Expiry Interval a client may ask for, seconds (0 = no cap)
   max_offline_queue_size: 1000
+  max_offline_queue_bytes: 16777216
   max_inflight_messages: 256
   max_send_queue_size: 0         # 0 = synchronous writes, >0 = async buffered sends
   disconnect_on_full: false      # when async queue is full: false=block, true=disconnect client
+  slow_consumer_timeout: 0s      # disconnect a client whose async queue stays full and undrained this long (0 = off)
   offline_queue_policy: "evict" # evict or reject
   inflight_overflow: 0           # 0 = backpressure, 1 = pending queue
   pending_queue_size: 1000       # per-subscriber buffer depth when inflight_overflow=1
@@ -235,10 +242,13 @@ session:
 | ------------------------- | ------- | ----------------------------------------------------------------------------------------- |
 | `max_sessions`            | `10000` | Maximum concurrent sessions (`>= 1`).                                                     |
 | `default_expiry_interval` | `300`   | Session expiry interval in seconds for a persistent session whose client sets none (MQTT 5 without Session Expiry, MQTT 3.x with `CleanSession=0`). `0` = no default: MQTT 5 sessions end at disconnect; MQTT 3.x persistent sessions never expire. |
+| `max_expiry_interval`     | `0`     | Cap on the Session Expiry Interval, in seconds. An MQTT 5 CONNECT asking for more gets the cap, announced in its CONNACK; DISCONNECT cannot raise it past the cap; MQTT 3.x persistent sessions with no default use it instead of never expiring. Must be ≥ `default_expiry_interval`. `0` = no cap. |
 | `max_offline_queue_size`  | `1000`  | Maximum QoS 1/2 messages buffered for a disconnected client (`>= 10`).                    |
+| `max_offline_queue_bytes` | `16777216` | Maximum topic+payload bytes buffered for a disconnected client (`>= 1024`); `offline_queue_policy` decides what gives way. |
 | `max_inflight_messages`   | `256`   | Per-session inflight window size (unacknowledged outbound messages).                      |
 | `max_send_queue_size`     | `0`     | Per-connection async send queue depth. `0` = synchronous writes.                          |
 | `disconnect_on_full`      | `false` | Async send queue full behavior: `false` = block/backpressure, `true` = disconnect client. |
+| `slow_consumer_timeout`   | `0`     | Disconnect a client whose async send queue refused deliveries for this long while draining less than one queue's worth. A reader that keeps up but is offered more than it can take only has QoS 0 dropped. `0` disables; minimum `1s`. |
 | `offline_queue_policy`    | `evict` | `evict` drops oldest when full; `reject` drops newest incoming message.                   |
 | `inflight_overflow`       | `0`     | Inflight full behavior: `0` = backpressure; `1` = per-subscriber pending queue.           |
 | `pending_queue_size`      | `1000`  | Pending queue depth when `inflight_overflow=1` (must be `>= 1`).                          |
@@ -256,6 +266,7 @@ queue_manager:
   capture_workers: 4
   capture_queue_depth: 1024
   capture_drain_timeout: "5s"
+  max_pending_entries: 100000
 ```
 
 | Field                   | Default | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -264,6 +275,7 @@ queue_manager:
 | `capture_workers`       | `4`     | Lanes writing captured publishes off the publish path. A queue is always handled by the same lane, so its appends keep publish order. Lanes are shared: queues are hashed onto them, so a stalled queue also stalls the unrelated queues sharing its lane until its backlog fills. Raise this where many queues bind ordinary topics and one may block. Omit the key to take the default; a written `0` is rejected.                                                                                                                           |
 | `capture_queue_depth`   | `1024`  | Per-lane backlog, counted in **jobs, not bytes**. The memory ceiling is `capture_workers × capture_queue_depth` payloads, so lower it when capturing large messages. When a lane fills, the newest job is dropped and counted in `queues.capture_dropped`. Omit the key to take the default; a written `0` is rejected.                                                                                                                                                                                                                        |
 | `capture_drain_timeout` | `5s`    | How long shutdown waits for queued captures to be written. Anything still queued is counted in `queues.capture_dropped` rather than delaying shutdown. If a worker is still inside an append when it expires, shutdown is reported unclean and the cluster, queue log store and broker store are all left open, since the worker may still be using them — on `badger` that means the broker store is not flushed and the next start replays. Raise this if that becomes routine. Omit the key to take the default; a written `0` is rejected. |
+| `max_pending_entries`   | `100000` | Per consumer group cap on delivered but unacknowledged entries (the pending entry list). A full group stops claiming new messages until entries are acknowledged, and logs a warning at most once a minute naming the consumer holding the most entries. Omit the key to take the default; a written `0` is rejected. |
 
 Capture never blocks the publish path: see [Capturing Ordinary Topics](/messaging/durable-queues#capturing-ordinary-topics).
 

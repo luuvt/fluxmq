@@ -135,6 +135,10 @@ func (b *Broker) publishStats() {
 		{"$SYS/broker/errors/auth", fmt.Sprintf("%d", b.telemetry.stats.GetAuthErrors())},
 		{"$SYS/broker/errors/authz", fmt.Sprintf("%d", b.telemetry.stats.GetAuthzErrors())},
 		{"$SYS/broker/errors/packet", fmt.Sprintf("%d", b.telemetry.stats.GetPacketErrors())},
+		{"$SYS/broker/messages/qos0/dropped", fmt.Sprintf("%d", b.telemetry.stats.GetQoS0Dropped())},
+		{"$SYS/broker/clients/slow_consumer_disconnects", fmt.Sprintf("%d", b.telemetry.stats.GetSlowConsumerDisconnects())},
+		{"$SYS/broker/clients/overload_rejected", fmt.Sprintf("%d", b.telemetry.stats.GetOverloadRejects())},
+		{"$SYS/broker/memory/overloaded", fmt.Sprintf("%t", b.Overloaded())},
 	}
 
 	for _, s := range stats {

@@ -41,6 +41,11 @@ type Stats struct {
 	authErrors     atomic.Uint64
 	authzErrors    atomic.Uint64
 	packetErrors   atomic.Uint64
+
+	// Backpressure stats
+	qos0Dropped             atomic.Uint64 // QoS 0 deliveries dropped on a full send queue
+	slowConsumerDisconnects atomic.Uint64
+	overloadRejects         atomic.Uint64 // CONNECTs refused above the memory high watermark
 }
 
 // NewStats creates a new Stats instance.
@@ -153,6 +158,30 @@ func (s *Stats) IncrementAuthzErrors() {
 
 func (s *Stats) IncrementPacketErrors() {
 	s.packetErrors.Add(1)
+}
+
+func (s *Stats) IncrementQoS0Dropped() {
+	s.qos0Dropped.Add(1)
+}
+
+func (s *Stats) GetQoS0Dropped() uint64 {
+	return s.qos0Dropped.Load()
+}
+
+func (s *Stats) IncrementSlowConsumerDisconnects() {
+	s.slowConsumerDisconnects.Add(1)
+}
+
+func (s *Stats) GetSlowConsumerDisconnects() uint64 {
+	return s.slowConsumerDisconnects.Load()
+}
+
+func (s *Stats) IncrementOverloadRejects() {
+	s.overloadRejects.Add(1)
+}
+
+func (s *Stats) GetOverloadRejects() uint64 {
+	return s.overloadRejects.Load()
 }
 
 func (s *Stats) GetProtocolErrors() uint64 {

@@ -60,6 +60,65 @@ type QueueHandler interface {
 // so the sender must neither retry it nor count it as delivered.
 var ErrStaleLeaderDelivery = errors.New("queue delivery from a deposed leader")
 
+// QueueBusyError reports queue deliveries refused by a live but full consumer.
+// It matches corebroker.ErrConsumerBusy. A coalesced batch shares one error among
+// callers, so Undelivered names each refused delivery; see Of.
+type QueueBusyError struct {
+	Undelivered []QueueDeliveryKey
+	Detail      string
+}
+
+// QueueDeliveryKey identifies one queue delivery to one client.
+type QueueDeliveryKey struct {
+	ClientID string
+	Queue    string
+	Group    string
+	Offset   uint64
+}
+
+// KeyOf returns the identity of a queue delivery; ok is false for a nil message.
+func KeyOf(d QueueDelivery) (QueueDeliveryKey, bool) {
+	if d.Message == nil {
+		return QueueDeliveryKey{}, false
+	}
+	q := d.Message.BrokerMeta.Queue
+	return QueueDeliveryKey{ClientID: d.ClientID, Queue: q.Name, Group: q.GroupID, Offset: q.Offset}, true
+}
+
+func (e *QueueBusyError) Error() string {
+	return fmt.Sprintf("consumer busy: %d deliveries refused: %s", len(e.Undelivered), e.Detail)
+}
+
+func (e *QueueBusyError) Unwrap() error { return corebroker.ErrConsumerBusy }
+
+// Of returns the deliveries among ds that this error reports as refused.
+func (e *QueueBusyError) Of(ds []QueueDelivery) []QueueDelivery {
+	refused := make(map[QueueDeliveryKey]struct{}, len(e.Undelivered))
+	for _, k := range e.Undelivered {
+		refused[k] = struct{}{}
+	}
+	var out []QueueDelivery
+	for _, d := range ds {
+		if k, ok := KeyOf(d); ok {
+			if _, hit := refused[k]; hit {
+				out = append(out, d)
+			}
+		}
+	}
+	return out
+}
+
+// NewQueueBusyError builds a QueueBusyError naming the given deliveries.
+func NewQueueBusyError(deliveries []QueueDelivery, detail string) *QueueBusyError {
+	keys := make([]QueueDeliveryKey, 0, len(deliveries))
+	for _, d := range deliveries {
+		if k, ok := KeyOf(d); ok {
+			keys = append(keys, k)
+		}
+	}
+	return &QueueBusyError{Undelivered: keys, Detail: detail}
+}
+
 // QueueDeliveryFence is implemented by a QueueHandler that can tell whether a
 // delivery stamped with leaderTerm still comes from the current leader of a
 // replicated queue.
@@ -278,7 +337,8 @@ func (t *Transport) RoutePublish(ctx context.Context, req *PublishReq) (*Publish
 		}), nil
 	}
 
-	if err := t.handler.DeliverToClient(ctx, req.Msg.ClientId, msg); err != nil {
+	// Pub/sub is best effort: a full consumer drops the message (logged at the consumer).
+	if err := t.handler.DeliverToClient(ctx, req.Msg.ClientId, msg); err != nil && !corebroker.IsErrConsumerBusy(err) {
 		return connect.NewResponse(&clusterv1.PublishResponse{
 			Success:            false,
 			Error:              err.Error(),
@@ -324,7 +384,8 @@ func (t *Transport) RoutePublishBatch(ctx context.Context, req *PublishBatchReq)
 			continue
 		}
 
-		if err := t.handler.DeliverToClient(ctx, m.ClientId, msg); err != nil {
+		// Pub/sub is best effort: a full consumer drops the message (logged at the consumer).
+		if err := t.handler.DeliverToClient(ctx, m.ClientId, msg); err != nil && !corebroker.IsErrConsumerBusy(err) {
 			failures = append(failures, &clusterv1.PublishBatchError{
 				Index:    uint32(idx),
 				ClientId: m.ClientId,
@@ -540,6 +601,7 @@ func (t *Transport) RouteQueueMessage(ctx context.Context, req *RouteQueueMessag
 			Success:            false,
 			Error:              err.Error(),
 			ClientNotConnected: corebroker.IsErrClientNotConnected(err),
+			ConsumerBusy:       corebroker.IsErrConsumerBusy(err),
 		}), nil
 	}
 
@@ -603,6 +665,7 @@ func (t *Transport) RouteQueueBatch(ctx context.Context, req *RouteQueueBatchReq
 				QueueName:          wire.QueueName,
 				Error:              err.Error(),
 				ClientNotConnected: corebroker.IsErrClientNotConnected(err),
+				ConsumerBusy:       corebroker.IsErrConsumerBusy(err),
 			})
 			continue
 		}
@@ -954,6 +1017,9 @@ func (t *Transport) SendRouteQueueMessage(ctx context.Context, nodeID, clientID 
 			if resp.Msg.ClientNotConnected {
 				return fmt.Errorf("%w: route queue message failed: %s", corebroker.ErrClientNotConnected, resp.Msg.Error)
 			}
+			if resp.Msg.ConsumerBusy {
+				return fmt.Errorf("%w: route queue message failed: %s", corebroker.ErrConsumerBusy, resp.Msg.Error)
+			}
 			return fmt.Errorf("route queue message failed: %s", resp.Msg.Error)
 		}
 
@@ -1079,6 +1145,10 @@ func (t *Transport) SendRouteQueueBatch(ctx context.Context, nodeID string, deli
 		if allStaleLeader(failed) {
 			return fmt.Errorf("%w: %s", ErrStaleLeaderDelivery, summarizeQueueBatchFailures(failed))
 		}
+		// The consumer is full: an immediate retry would be refused too.
+		if anyConsumerBusy(failed) {
+			return NewQueueBusyError(remaining, summarizeQueueBatchFailures(failed))
+		}
 
 		if attempt < maxPartialRetries-1 {
 			t.logger.Warn("route queue batch partial failure, retrying failed subset",
@@ -1114,6 +1184,15 @@ func allStaleLeader(failures []queueBatchFailure) bool {
 	return true
 }
 
+func anyConsumerBusy(failures []queueBatchFailure) bool {
+	for _, failure := range failures {
+		if failure.consumerBusy {
+			return true
+		}
+	}
+	return false
+}
+
 func noClientConnected(failures []queueBatchFailure) bool {
 	if len(failures) == 0 {
 		return false
@@ -1131,6 +1210,7 @@ type queueBatchFailure struct {
 	err                string
 	clientNotConnected bool
 	staleLeader        bool
+	consumerBusy       bool
 }
 
 func (t *Transport) sendRouteQueueBatchOnce(
@@ -1201,6 +1281,7 @@ func (t *Transport) sendRouteQueueBatchOnce(
 				err:                f.Error,
 				clientNotConnected: f.ClientNotConnected,
 				staleLeader:        f.StaleLeader,
+				consumerBusy:       f.ConsumerBusy,
 			})
 		}
 		if len(failures) == 0 {

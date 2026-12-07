@@ -76,6 +76,8 @@ type Manager struct {
 	// group locks would race on these.
 	stateMu    sync.Mutex
 	lastCommit map[string]time.Time
+	// pelFullLogged rate-limits the "pending entry list full" warning per group.
+	pelFullLogged map[string]time.Time
 
 	// poison tracks pending entries that have exhausted their delivery budget
 	// and have not reached a dead-letter queue, keyed by group and then offset.
@@ -194,12 +196,13 @@ func NewManager(queueStore storage.QueueStore, groupStore storage.ConsumerGroupS
 		config.Logger = slog.Default()
 	}
 	return &Manager{
-		queueStore: queueStore,
-		groupStore: groupStore,
-		config:     config,
-		lastCommit: make(map[string]time.Time),
-		poison:     make(map[string]map[uint64]poisonState),
-		transfers:  make(map[transferKey]struct{}),
+		queueStore:    queueStore,
+		groupStore:    groupStore,
+		config:        config,
+		lastCommit:    make(map[string]time.Time),
+		pelFullLogged: make(map[string]time.Time),
+		poison:        make(map[string]map[uint64]poisonState),
+		transfers:     make(map[transferKey]struct{}),
 	}
 }
 
@@ -733,12 +736,39 @@ func (m *Manager) clearAutoCommit(key string) {
 	delete(m.lastCommit, key)
 }
 
+// pelFullWarnInterval bounds how often a full group is reported.
+const pelFullWarnInterval = time.Minute
+
+// warnPELFull reports a group that stopped claiming because its pending entry list is full.
+func (m *Manager) warnPELFull(group *types.ConsumerGroup, pending int) {
+	key := groupKey(group.QueueName, group.ID)
+	now := time.Now()
+	m.stateMu.Lock()
+	last, seen := m.pelFullLogged[key]
+	if seen && now.Sub(last) < pelFullWarnInterval {
+		m.stateMu.Unlock()
+		return
+	}
+	m.pelFullLogged[key] = now
+	m.stateMu.Unlock()
+
+	top, held := group.TopPendingConsumer()
+	m.config.Logger.Warn("queue group pending entry list full; claims paused until entries are acknowledged",
+		slog.String("queue", group.QueueName),
+		slog.String("group", group.ID),
+		slog.Int("pending", pending),
+		slog.Int("limit", m.config.MaxPELSize),
+		slog.String("top_consumer", top),
+		slog.Int("top_consumer_pending", held))
+}
+
 // claimFromCursor tries to claim a message from the cursor position.
 func (m *Manager) claimFromCursor(ctx context.Context, group *types.ConsumerGroup, consumerID string, filter *Filter) (*message.Envelope, error) {
 	// Check PEL capacity before claiming
 	if m.config.MaxPELSize > 0 {
 		pelCount := group.PendingCount()
 		if pelCount >= m.config.MaxPELSize {
+			m.warnPELFull(group, pelCount)
 			return nil, ErrPELFull
 		}
 	}

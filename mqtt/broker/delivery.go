@@ -122,6 +122,9 @@ func (b *Broker) deliverQoS0(ctx context.Context, s *session.Session, conn core.
 	b.telemetry.stats.AddBytesSent(uint64(len(msg.PayloadBytes())))
 	packet := session.EncodePublishDelivery(msg, 0, version, false, 0, retain)
 	err := conn.TryWriteDataPacket(packet, nil)
+	if errors.Is(err, core.ErrSendQueueFull) {
+		b.telemetry.stats.IncrementQoS0Dropped()
+	}
 	if err == nil && b.telemetry.webhooks != nil {
 		b.telemetry.webhooks.Notify(ctx, events.MessageDelivered{ //nolint:errcheck // fire-and-forget webhook notification
 			ClientID:     s.ID,

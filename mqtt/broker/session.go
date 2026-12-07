@@ -246,7 +246,7 @@ func (b *Broker) createSession(clientID string, version byte, opts session.Optio
 	// QoS 2 transaction from a client advertising a small Receive Maximum could
 	// starve outbound delivery. The outbound quota is the session's send window.
 	inflight := messages.NewInflightTracker(serverReceiveMax)
-	offlineQueue := messages.NewMessageQueue(sessionCfg.MaxOfflineQueueSize, sessionCfg.OfflineQueuePolicy == config.OfflineQueuePolicyEvict)
+	offlineQueue := messages.NewMessageQueueWithBytes(sessionCfg.MaxOfflineQueueSize, sessionCfg.OfflineQueueBytes(), sessionCfg.OfflineQueuePolicy == config.OfflineQueuePolicyEvict)
 
 	// Which state this CONNECT may inherit is decided before any of it is
 	// loaded, so an unauthorized client never reaches another principal's
@@ -393,6 +393,7 @@ func (b *Broker) createSession(clientID string, version byte, opts session.Optio
 	if version != 5 && !opts.CleanStart && opts.ExpiryInterval == 0 {
 		opts.ExpiryInterval = persistentV3Expiry(sessionCfg)
 	}
+	opts.ExpiryInterval = capExpiry(sessionCfg, opts.ExpiryInterval)
 
 	// Override receive maximum with normalized value
 	opts.ReceiveMaximum = receiveMax
@@ -1418,7 +1419,22 @@ func (b *Broker) persistOfflineQueue(s *session.Session) {
 // subscriptions and queued messages with it.
 func persistentV3Expiry(cfg *config.SessionConfig) uint32 {
 	if cfg != nil && cfg.DefaultExpiryInterval > 0 {
-		return cfg.DefaultExpiryInterval
+		return capExpiry(cfg, cfg.DefaultExpiryInterval)
 	}
-	return math.MaxUint32
+	return capExpiry(cfg, math.MaxUint32)
+}
+
+// capExpiry bounds a Session Expiry Interval by session.max_expiry_interval.
+// Zero (end at disconnect) is never raised.
+func capExpiry(cfg *config.SessionConfig, interval uint32) uint32 {
+	if cfg != nil && cfg.MaxExpiryInterval > 0 && interval > cfg.MaxExpiryInterval {
+		return cfg.MaxExpiryInterval
+	}
+	return interval
+}
+
+// CapExpiry bounds a client-requested Session Expiry Interval by the
+// configured maximum.
+func (b *Broker) CapExpiry(interval uint32) uint32 {
+	return capExpiry(b.cfg.sessionCfg.Load(), interval)
 }

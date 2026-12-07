@@ -591,6 +591,11 @@ type QueueManagerConfig struct {
 	CaptureWorkers      *int           `yaml:"capture_workers,omitempty"`
 	CaptureQueueDepth   *int           `yaml:"capture_queue_depth,omitempty"`
 	CaptureDrainTimeout *time.Duration `yaml:"capture_drain_timeout,omitempty"`
+
+	// MaxPendingEntries caps delivered-but-unacknowledged entries per consumer
+	// group. A full group stops claiming until entries are settled. Omit to take
+	// the default (100000); zero (unlimited) is rejected.
+	MaxPendingEntries *int `yaml:"max_pending_entries,omitempty"`
 }
 
 // RateLimitConfig holds rate limiting configuration.
@@ -654,6 +659,13 @@ type ServerConfig struct {
 
 	// Admin API server (HTTP + Connect/gRPC). Empty disables the listener.
 	AdminAPIAddr string `yaml:"admin_api_addr"`
+
+	// MemoryHighWatermark is a fraction of GOMEMLIMIT. Above it the broker
+	// refuses new MQTT connections until memory falls below MemoryLowWatermark.
+	// 0 disables the guard; it also stays off when no memory limit is set.
+	MemoryHighWatermark float64 `yaml:"memory_high_watermark"`
+	// MemoryLowWatermark is where refusals stop. 0 means high - 0.1.
+	MemoryLowWatermark float64 `yaml:"memory_low_watermark"`
 }
 
 // MQTTTCPListenerConfig holds TCP listener configuration.
@@ -884,8 +896,18 @@ type SessionConfig struct {
 	// 3.x has no way to ask for an expiry.
 	DefaultExpiryInterval uint32 `yaml:"default_expiry_interval"`
 
+	// MaxExpiryInterval caps the Session Expiry Interval a client may ask for,
+	// in seconds; a capped MQTT 5 CONNECT is told the value in its CONNACK.
+	// It also bounds MQTT 3.x persistent sessions when no default is set.
+	// 0 leaves it uncapped.
+	MaxExpiryInterval uint32 `yaml:"max_expiry_interval"`
+
 	// Maximum queued messages per offline client
 	MaxOfflineQueueSize int `yaml:"max_offline_queue_size"`
+
+	// MaxOfflineQueueBytes caps the topic+payload bytes queued for one offline
+	// client. Omitted: DefaultMaxOfflineQueueBytes.
+	MaxOfflineQueueBytes *int64 `yaml:"max_offline_queue_bytes,omitempty"`
 
 	// Maximum inflight messages per session
 	MaxInflightMessages int `yaml:"max_inflight_messages"`
@@ -900,6 +922,11 @@ type SessionConfig struct {
 	// DisconnectOnFull controls behavior when send queue is full in async mode.
 	// false blocks the producer (backpressure), true disconnects the slow client.
 	DisconnectOnFull bool `yaml:"disconnect_on_full"`
+
+	// SlowConsumerTimeout disconnects a client whose send queue stayed full
+	// this long while it drained less than one queue's worth. 0 disables it.
+	// Async send queues only.
+	SlowConsumerTimeout time.Duration `yaml:"slow_consumer_timeout"`
 
 	// InflightOverflow controls what happens when a subscriber's inflight window
 	// (bounded by ReceiveMaximum) is full during fan-out.
@@ -1925,11 +1952,31 @@ func (c *Config) Validate() error {
 	if c.Session.MaxOfflineQueueSize < 10 {
 		return fmt.Errorf("session.max_offline_queue_size must be at least 10")
 	}
+	if b := c.Session.MaxOfflineQueueBytes; b != nil && *b < 1024 {
+		return fmt.Errorf("session.max_offline_queue_bytes must be at least 1024; omit the key to take the default")
+	}
 	if c.Session.OfflineQueuePolicy != OfflineQueuePolicyEvict && c.Session.OfflineQueuePolicy != OfflineQueuePolicyReject {
 		return fmt.Errorf("session.offline_queue_policy must be %q or %q", OfflineQueuePolicyEvict, OfflineQueuePolicyReject)
 	}
 	if c.Session.MaxSendQueueSize < 0 {
 		return fmt.Errorf("session.max_send_queue_size cannot be negative")
+	}
+	if m := c.Session.MaxExpiryInterval; m > 0 && c.Session.DefaultExpiryInterval > m {
+		return fmt.Errorf("session.default_expiry_interval cannot exceed session.max_expiry_interval")
+	}
+	if c.Session.SlowConsumerTimeout < 0 {
+		return fmt.Errorf("session.slow_consumer_timeout cannot be negative")
+	}
+	if c.Session.SlowConsumerTimeout > 0 && c.Session.SlowConsumerTimeout < time.Second {
+		return fmt.Errorf("session.slow_consumer_timeout must be at least 1s or 0 to disable")
+	}
+	if h, l := c.Server.MemoryHighWatermark, c.Server.MemoryLowWatermark; h != 0 || l != 0 {
+		if h <= 0 || h >= 1 {
+			return fmt.Errorf("server.memory_high_watermark must be in (0, 1) or 0 to disable")
+		}
+		if l < 0 || (l != 0 && l >= h) {
+			return fmt.Errorf("server.memory_low_watermark must be below server.memory_high_watermark")
+		}
 	}
 	if c.Session.InflightOverflow != InflightOverflowBackpressure && c.Session.InflightOverflow != InflightOverflowQueue {
 		return fmt.Errorf("session.inflight_overflow must be 0 (backpressure) or 1 (queue)")
@@ -2186,6 +2233,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := requirePositiveDuration("queue_manager.capture_drain_timeout", c.QueueManager.CaptureDrainTimeout); err != nil {
+		return err
+	}
+	if err := requirePositiveInt("queue_manager.max_pending_entries", c.QueueManager.MaxPendingEntries); err != nil {
 		return err
 	}
 	if err := requirePositiveInt("auth.external."+authIdentityCacheSizeField, c.Auth.External.IdentityCacheSize); err != nil {
@@ -2688,6 +2738,17 @@ func splitListenAddr(addr string) (host, port string, ok bool) {
 		return "", "", false
 	}
 	return host, port, true
+}
+
+// DefaultMaxOfflineQueueBytes is the per-client offline queue byte cap when none is configured.
+const DefaultMaxOfflineQueueBytes int64 = 16 << 20
+
+// OfflineQueueBytes returns the configured per-client offline queue byte cap.
+func (c SessionConfig) OfflineQueueBytes() int64 {
+	if c.MaxOfflineQueueBytes == nil {
+		return DefaultMaxOfflineQueueBytes
+	}
+	return *c.MaxOfflineQueueBytes
 }
 
 // requirePositiveInt enforces the one rule the configuration keeps everywhere:

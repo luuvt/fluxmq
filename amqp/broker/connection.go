@@ -725,6 +725,7 @@ func (c *Connection) getChannel(chID uint16) *Channel {
 // deliverMessage delivers a message to all channels that have matching consumers.
 // deliverMessage reports ErrClientNotConnected when no consumer on this
 // connection took the message, so a queue sender does not count it delivered.
+// It reports ErrConsumerBusy instead when the matching consumer was only full.
 func (c *Connection) deliverMessage(topic string, payload []byte, props map[string]string) error {
 	if c.closed.Load() {
 		return fmt.Errorf("%w: connection closing", corebroker.ErrClientNotConnected)
@@ -740,18 +741,24 @@ func (c *Connection) deliverMessage(topic string, payload []byte, props map[stri
 	}
 	c.channelsMu.RUnlock()
 
-	delivered := false
+	delivered, busy := false, false
 	var sendErr error
 	for _, ch := range channels {
 		ok, err := ch.deliverMessage(topic, payload, props)
 		delivered = delivered || ok
-		if err != nil {
+		switch {
+		case err == nil:
+		case corebroker.IsErrConsumerBusy(err):
+			busy = true
+		default:
 			sendErr = err
 		}
 	}
 	switch {
 	case delivered:
 		return nil
+	case busy && sendErr == nil:
+		return fmt.Errorf("%w: pending deliveries full for %s", corebroker.ErrConsumerBusy, topic)
 	case sendErr != nil:
 		return fmt.Errorf("%w: %v", corebroker.ErrClientNotConnected, sendErr)
 	default:

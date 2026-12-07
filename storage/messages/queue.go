@@ -29,40 +29,74 @@ type queue struct {
 	mu          sync.Mutex
 	messages    []*message.Envelope
 	maxSize     int
+	maxBytes    int64 // 0 = no byte cap
+	bytes       int64
 	evictOnFull bool
+}
+
+// queuedSize is the bytes a queued message is charged for.
+func queuedSize(msg *message.Envelope) int64 {
+	return int64(len(msg.Topic) + len(msg.PayloadBytes()))
 }
 
 // NewMessageQueue creates a new message queue.
 // If evictOnFull is true, the oldest message is evicted when the queue is full.
 // If false, Enqueue returns ErrQueueFull.
 func NewMessageQueue(maxSize int, evictOnFull bool) *queue {
+	return NewMessageQueueWithBytes(maxSize, 0, evictOnFull)
+}
+
+// NewMessageQueueWithBytes also caps the queued topic+payload bytes; maxBytes 0 means no byte cap.
+// An empty queue always takes one message, so a message larger than the cap is still delivered.
+func NewMessageQueueWithBytes(maxSize int, maxBytes int64, evictOnFull bool) *queue {
 	if maxSize <= 0 {
 		maxSize = 1000
+	}
+	if maxBytes < 0 {
+		maxBytes = 0
 	}
 	return &queue{
 		messages:    make([]*message.Envelope, 0),
 		maxSize:     maxSize,
+		maxBytes:    maxBytes,
 		evictOnFull: evictOnFull,
 	}
 }
 
+// fullFor reports whether adding size bytes would break a cap.
+func (q *queue) fullFor(size int64) bool {
+	if len(q.messages) == 0 {
+		return false
+	}
+	return len(q.messages) >= q.maxSize || (q.maxBytes > 0 && q.bytes+size > q.maxBytes)
+}
+
+// popLocked removes the oldest message and releases its byte charge.
+func (q *queue) popLocked() *message.Envelope {
+	msg := q.messages[0]
+	q.messages[0] = nil
+	q.messages = q.messages[1:]
+	q.bytes -= queuedSize(msg)
+	return msg
+}
+
 // Enqueue adds a message to the queue.
-// If the queue is at capacity, the oldest message is evicted.
+// If the queue is at capacity, the oldest messages are evicted (or ErrQueueFull with the reject policy).
 func (q *queue) Enqueue(msg *message.Envelope) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	if len(q.messages) >= q.maxSize {
-		if !q.evictOnFull {
-			return ErrQueueFull
-		}
-		evicted := q.messages[0]
-		message.Release(evicted)
-		q.messages = q.messages[1:]
+	size := queuedSize(msg)
+	if q.fullFor(size) && !q.evictOnFull {
+		return ErrQueueFull
+	}
+	for q.fullFor(size) {
+		message.Release(q.popLocked())
 	}
 
 	cp := msg.Clone()
 	q.messages = append(q.messages, cp)
+	q.bytes += queuedSize(cp) // charge what popLocked will refund
 	return nil
 }
 
@@ -76,9 +110,14 @@ func (q *queue) Dequeue() *message.Envelope {
 		return nil
 	}
 
-	msg := q.messages[0]
-	q.messages = q.messages[1:]
-	return msg
+	return q.popLocked()
+}
+
+// Bytes returns the topic+payload bytes held by the queue.
+func (q *queue) Bytes() int64 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.bytes
 }
 
 // Peek returns the first message without removing it.
@@ -110,7 +149,7 @@ func (q *queue) IsEmpty() bool {
 func (q *queue) IsFull() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return len(q.messages) >= q.maxSize
+	return len(q.messages) >= q.maxSize || (q.maxBytes > 0 && q.bytes >= q.maxBytes)
 }
 
 // Drain removes and returns all messages from the queue.
@@ -120,5 +159,6 @@ func (q *queue) Drain() []*message.Envelope {
 
 	msgs := q.messages
 	q.messages = make([]*message.Envelope, 0)
+	q.bytes = 0
 	return msgs
 }

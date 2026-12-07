@@ -100,7 +100,7 @@ type Channel struct {
 	// Unacked deliveries for manual ack mode
 	unacked   map[uint64]*unackedDelivery
 	unackedMu sync.Mutex
-	// autoCommitTags: tag của delivery auto-commit, chỉ giữ maxAutoCommitUnacked tag mới nhất.
+	// autoCommitTags: tags of settle-free deliveries; only the newest maxAutoCommitUnacked are kept.
 	autoCommitTags []uint64
 
 	// Flow control
@@ -118,8 +118,10 @@ type Channel struct {
 	prefetchSize  uint32
 
 	// Pending deliveries for flow control/prefetch
-	pendingDeliveries []pendingDelivery
-	pendingMu         sync.Mutex
+	pending   pendingQueue
+	pendingMu sync.Mutex
+	// pendingFullLogged: unix nano of the last "pending full" warning.
+	pendingFullLogged atomic.Int64
 
 	// Queue sequence for server-generated names
 	queueSeq atomic.Uint64
@@ -128,7 +130,7 @@ type Channel struct {
 	closed        atomic.Bool
 }
 
-// maxAutoCommitUnacked giới hạn tag auto-commit giữ lại khi không có prefetch.
+// maxAutoCommitUnacked caps the settle-free tags kept when there is no prefetch.
 const maxAutoCommitUnacked = 4096
 
 type unackedDelivery struct {
@@ -144,14 +146,6 @@ type unackedDelivery struct {
 	queued bool
 }
 
-type pendingDelivery struct {
-	consumerTag string
-	queue       string
-	topic       string
-	payload     []byte
-	props       map[string]string
-}
-
 func newChannel(c *Connection, id uint16) *Channel {
 	return &Channel{
 		conn:      c,
@@ -160,6 +154,7 @@ func newChannel(c *Connection, id uint16) *Channel {
 		queues:    make(map[string]*queueInfo),
 		consumers: make(map[string]*consumer),
 		unacked:   make(map[uint64]*unackedDelivery),
+		pending:   newPendingQueue(maxPendingDeliveries, maxPendingBytes),
 		flow:      true,
 	}
 }
@@ -919,7 +914,9 @@ func (ch *Channel) shouldQueueDelivery(cons *consumer) bool {
 	return unacked >= int(ch.prefetchCount)
 }
 
-func (ch *Channel) enqueueDelivery(cons *consumer, topic string, payload []byte, props map[string]string) {
+// enqueueDelivery holds a delivery back until the consumer has room; false means the pending queue is full.
+func (ch *Channel) enqueueDelivery(cons *consumer, topic string, payload []byte, props map[string]string) bool {
+	capped := pendingCapped(cons, props)
 	cpPayload := make([]byte, len(payload))
 	copy(cpPayload, payload)
 
@@ -929,14 +926,47 @@ func (ch *Channel) enqueueDelivery(cons *consumer, topic string, payload []byte,
 	}
 
 	ch.pendingMu.Lock()
-	ch.pendingDeliveries = append(ch.pendingDeliveries, pendingDelivery{
+	ok := ch.pending.push(pendingDelivery{
 		consumerTag: cons.tag,
 		queue:       cons.queue,
 		topic:       topic,
 		payload:     cpPayload,
 		props:       cpProps,
-	})
+	}, capped)
+	held, heldBytes := ch.pending.len(), ch.pending.bytes
 	ch.pendingMu.Unlock()
+	if !ok {
+		ch.warnPendingFull(cons, held, heldBytes)
+	}
+	return ok
+}
+
+// pendingCapped reports whether a held-back delivery counts against the pending caps.
+// Pub/sub and auto-commit stream deliveries are capped: refusing them loses nothing
+// (pub/sub is best effort, the stream cursor is not committed). Other queue deliveries
+// are already bounded by the group's pending entry list, and refusing one would cost
+// it a delivery attempt.
+func pendingCapped(cons *consumer, props map[string]string) bool {
+	if _, queued := props[message.PropertyOffset]; !queued {
+		return true
+	}
+	return cons.isAutoCommitStream()
+}
+
+// warnPendingFull logs at most once a minute per channel.
+func (ch *Channel) warnPendingFull(cons *consumer, held, heldBytes int) {
+	now := time.Now().UnixNano()
+	last := ch.pendingFullLogged.Load()
+	if now-last < int64(time.Minute) || !ch.pendingFullLogged.CompareAndSwap(last, now) {
+		return
+	}
+	ch.conn.logger.Warn("amqp consumer pending deliveries full",
+		"consumer_tag", cons.tag,
+		"queue", cons.queue,
+		"pending", held,
+		"pending_bytes", heldBytes,
+		"prefetch", ch.prefetchCount,
+		"flow", ch.flow)
 }
 
 func (ch *Channel) drainPending() {
@@ -957,13 +987,11 @@ func (ch *Channel) drainPending() {
 		}
 
 		ch.pendingMu.Lock()
-		if len(ch.pendingDeliveries) == 0 {
-			ch.pendingMu.Unlock()
+		pd, ok := ch.pending.pop()
+		ch.pendingMu.Unlock()
+		if !ok {
 			return
 		}
-		pd := ch.pendingDeliveries[0]
-		ch.pendingDeliveries = ch.pendingDeliveries[1:]
-		ch.pendingMu.Unlock()
 
 		ch.consumersMu.RLock()
 		cons, ok := ch.consumers[pd.consumerTag]
@@ -973,7 +1001,7 @@ func (ch *Channel) drainPending() {
 		}
 		if ch.shouldQueueDelivery(cons) {
 			ch.pendingMu.Lock()
-			ch.pendingDeliveries = append([]pendingDelivery{pd}, ch.pendingDeliveries...)
+			ch.pending.pushFront(pd)
 			ch.pendingMu.Unlock()
 			return
 		}
@@ -984,7 +1012,7 @@ func (ch *Channel) drainPending() {
 	}
 }
 
-// trimAutoCommitLocked bỏ tag auto-commit cũ nhất; client không ack thì map không phình. Gọi khi giữ unackedMu.
+// trimAutoCommitLocked drops the oldest settle-free tag so a client that never acks cannot grow the map. Hold unackedMu.
 func (ch *Channel) trimAutoCommitLocked(tag uint64) {
 	ch.autoCommitTags = append(ch.autoCommitTags, tag)
 	if len(ch.autoCommitTags) <= maxAutoCommitUnacked {
@@ -1008,7 +1036,9 @@ func (ch *Channel) sendDelivery(cons *consumer, topic string, payload []byte, pr
 			offset:      offset,
 			queued:      queued,
 		}
-		if cons.isAutoCommitStream() && ch.prefetchCount == 0 {
+		// Without prefetch nothing bounds unacked; trim deliveries whose settlement does nothing:
+		// pub/sub (not queued) and auto-commit streams. Queue deliveries are bounded by the PEL.
+		if ch.prefetchCount == 0 && (!queued || cons.isAutoCommitStream()) {
 			ch.trimAutoCommitLocked(deliveryTag)
 		}
 		ch.unackedMu.Unlock()
@@ -1876,7 +1906,8 @@ func (ch *Channel) rejectDelivery(ud *unackedDelivery) {
 
 // deliverMessage delivers a message to all consumers on this channel whose queue matches the topic.
 // deliverMessage reports whether a consumer on this channel took the message
-// (sent or queued behind its prefetch window).
+// (sent or queued behind its prefetch window). When no consumer took it and a
+// matching one was full, it returns ErrConsumerBusy.
 func (ch *Channel) deliverMessage(topic string, payload []byte, props map[string]string) (bool, error) {
 	if ch.closed.Load() {
 		return false, nil
@@ -1889,14 +1920,17 @@ func (ch *Channel) deliverMessage(topic string, payload []byte, props map[string
 	}
 	ch.consumersMu.RUnlock()
 
-	delivered := false
+	delivered, busy := false, false
 	for _, cons := range consumers {
 		if !ch.consumerQueueMatches(cons, topic) {
 			continue
 		}
 
 		if ch.shouldQueueDelivery(cons) {
-			ch.enqueueDelivery(cons, topic, payload, props)
+			if !ch.enqueueDelivery(cons, topic, payload, props) {
+				busy = true
+				continue
+			}
 			delivered = true
 			continue
 		}
@@ -1906,6 +1940,9 @@ func (ch *Channel) deliverMessage(topic string, payload []byte, props map[string
 			return delivered, err
 		}
 		delivered = true
+	}
+	if !delivered && busy {
+		return false, corebroker.ErrConsumerBusy
 	}
 	return delivered, nil
 }

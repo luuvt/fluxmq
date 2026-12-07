@@ -5,6 +5,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -388,6 +389,17 @@ func (l *Link) receiveTransfer(transfer *performatives.Transfer, payload []byte)
 	}
 }
 
+// errLinkNoCredit: link credit or the session outgoing window refused a transfer.
+var errLinkNoCredit = errors.New("amqp link has no credit")
+
+// refundCredit returns a credit taken for a transfer that was never sent.
+func (l *Link) refundCredit() {
+	l.mu.Lock()
+	l.credit++
+	l.deliveryCount--
+	l.mu.Unlock()
+}
+
 // sendMessage constructs and sends a message to the client via this link.
 func (l *Link) sendMessage(topic string, payload []byte, props map[string]string, qos byte) {
 	l.mu.Lock()
@@ -401,6 +413,7 @@ func (l *Link) sendMessage(topic string, payload []byte, props map[string]string
 
 	deliveryID, ok := l.session.consumeOutgoingWindow()
 	if !ok {
+		l.refundCredit()
 		return
 	}
 	settled := qos == 0
@@ -466,16 +479,17 @@ func (l *Link) sendMessage(topic string, payload []byte, props map[string]string
 }
 
 // sendAMQPMessage sends a pre-built AMQP message to the client.
-func (l *Link) sendAMQPMessage(msg any, qos byte) {
+// It returns errLinkNoCredit when flow control refuses it, so a queue sender can retry.
+func (l *Link) sendAMQPMessage(msg any, qos byte) error {
 	amqpMsg, ok := msg.(*message.Message)
 	if !ok {
-		return
+		return fmt.Errorf("unsupported AMQP message type %T", msg)
 	}
 
 	l.mu.Lock()
 	if l.credit == 0 {
 		l.mu.Unlock()
-		return
+		return errLinkNoCredit
 	}
 	l.credit--
 	l.deliveryCount++
@@ -483,13 +497,14 @@ func (l *Link) sendAMQPMessage(msg any, qos byte) {
 
 	deliveryID, ok := l.session.consumeOutgoingWindow()
 	if !ok {
-		return
+		l.refundCredit()
+		return errLinkNoCredit
 	}
 	settled := qos == 0
 
 	msgBytes, err := amqpMsg.Encode()
 	if err != nil {
-		return
+		return fmt.Errorf("encode AMQP message: %w", err)
 	}
 
 	msgFormat := uint32(0)
@@ -503,7 +518,7 @@ func (l *Link) sendAMQPMessage(msg any, qos byte) {
 
 	if err := l.session.conn.conn.WriteTransfer(l.session.localCh, transfer, msgBytes); err != nil {
 		l.logger.Error("failed to send transfer", "error", err)
-		return
+		return fmt.Errorf("write transfer: %w", err)
 	}
 
 	l.session.conn.broker.stats.IncrementMessagesSent()
@@ -532,6 +547,7 @@ func (l *Link) sendAMQPMessage(msg any, qos byte) {
 		l.pending[deliveryID] = pd
 		l.pendingMu.Unlock()
 	}
+	return nil
 }
 
 // handleDisposition processes a disposition for deliveries on this link.
@@ -604,7 +620,9 @@ func (l *Link) handleManagementTransfer(transfer *performatives.Transfer, msg *m
 		return
 	}
 
-	replyLink.sendAMQPMessage(resp, 0)
+	if err := replyLink.sendAMQPMessage(resp, 0); err != nil {
+		l.logger.Warn("management reply not sent", "error", err)
+	}
 }
 
 func uint32ToBytes(v uint32) []byte {

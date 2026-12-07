@@ -194,6 +194,19 @@ func (g *ConsumerGroup) ClearPending() int {
 	return cleared
 }
 
+// TopPendingConsumer returns the consumer holding the most pending entries.
+func (g *ConsumerGroup) TopPendingConsumer() (consumerID string, count int) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+
+	for id, entries := range g.PEL {
+		if len(entries) > count || (len(entries) == count && id < consumerID) {
+			consumerID, count = id, len(entries)
+		}
+	}
+	return consumerID, count
+}
+
 // PendingCountFor reports how many entries consumerID currently holds.
 func (g *ConsumerGroup) PendingCountFor(consumerID string) int {
 	g.mu.RLock()

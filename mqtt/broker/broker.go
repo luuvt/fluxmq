@@ -147,8 +147,9 @@ type Broker struct {
 	routeResolver *broker.RoutingResolver // shared routing policy
 	auth          *broker.AuthEngine
 	hooks         *broker.BlockingHookEngine
-	rateLimiter   broker.RateLimiter // nil if rate limiting disabled
-	eventHook     broker.EventHook   // nil if no event hooks configured
+	rateLimiter   broker.RateLimiter            // nil if rate limiting disabled
+	eventHook     broker.EventHook              // nil if no event hooks configured
+	overload      atomic.Pointer[OverloadGuard] // nil if no memory watermark configured
 	stopCh        chan struct{}
 	shuttingDown  atomic.Bool
 	closed        atomic.Bool
@@ -211,6 +212,27 @@ func (b *Broker) SetQueueManager(qm broker.QueueManager) error {
 
 // SetRouter sets the topic router used for local pub/sub matching.
 // Must be called before the broker starts accepting connections.
+// OverloadGuard reports whether the node is too loaded to admit new clients.
+type OverloadGuard interface {
+	Overloaded() bool
+}
+
+// SetOverloadGuard makes new CONNECTs refused while g reports overload.
+// nil removes the guard.
+func (b *Broker) SetOverloadGuard(g OverloadGuard) {
+	if g == nil {
+		b.overload.Store(nil)
+		return
+	}
+	b.overload.Store(&g)
+}
+
+// Overloaded reports whether new connections are being refused.
+func (b *Broker) Overloaded() bool {
+	g := b.overload.Load()
+	return g != nil && (*g).Overloaded()
+}
+
 func (b *Broker) SetRouter(r Router) {
 	if r == nil {
 		return

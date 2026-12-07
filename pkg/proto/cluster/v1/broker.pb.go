@@ -1405,8 +1405,11 @@ type RouteQueueMessageResponse struct {
 	// client_not_connected signals the delivery target had no live connection,
 	// so the sender can evict the stale consumer without parsing error text.
 	ClientNotConnected bool `protobuf:"varint,3,opt,name=client_not_connected,json=clientNotConnected,proto3" json:"client_not_connected,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// consumer_busy signals a live target that could not buffer the delivery.
+	// The sender keeps the consumer and retries later; the peer is not at fault.
+	ConsumerBusy  bool `protobuf:"varint,4,opt,name=consumer_busy,json=consumerBusy,proto3" json:"consumer_busy,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RouteQueueMessageResponse) Reset() {
@@ -1456,6 +1459,13 @@ func (x *RouteQueueMessageResponse) GetError() string {
 func (x *RouteQueueMessageResponse) GetClientNotConnected() bool {
 	if x != nil {
 		return x.ClientNotConnected
+	}
+	return false
+}
+
+func (x *RouteQueueMessageResponse) GetConsumerBusy() bool {
+	if x != nil {
+		return x.ConsumerBusy
 	}
 	return false
 }
@@ -1515,7 +1525,9 @@ type RouteQueueBatchError struct {
 	ClientNotConnected bool `protobuf:"varint,5,opt,name=client_not_connected,json=clientNotConnected,proto3" json:"client_not_connected,omitempty"`
 	// stale_leader signals a delivery refused because its leader_term is older
 	// than the receiver's term. Retrying cannot succeed; the sender is deposed.
-	StaleLeader   bool `protobuf:"varint,6,opt,name=stale_leader,json=staleLeader,proto3" json:"stale_leader,omitempty"`
+	StaleLeader bool `protobuf:"varint,6,opt,name=stale_leader,json=staleLeader,proto3" json:"stale_leader,omitempty"`
+	// consumer_busy: see RouteQueueMessageResponse.consumer_busy.
+	ConsumerBusy  bool `protobuf:"varint,7,opt,name=consumer_busy,json=consumerBusy,proto3" json:"consumer_busy,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1588,6 +1600,13 @@ func (x *RouteQueueBatchError) GetClientNotConnected() bool {
 func (x *RouteQueueBatchError) GetStaleLeader() bool {
 	if x != nil {
 		return x.StaleLeader
+	}
+	return false
+}
+
+func (x *RouteQueueBatchError) GetConsumerBusy() bool {
+	if x != nil {
+		return x.ConsumerBusy
 	}
 	return false
 }
@@ -3167,13 +3186,14 @@ const file_cluster_v1_broker_proto_rawDesc = "" +
 	"\vleader_term\x18\t \x01(\x04R\n" +
 	"leaderTermJ\x04\b\x03\x10\x04J\x04\b\x04\x10\x05J\x04\b\x05\x10\x06J\x04\b\a\x10\bR\n" +
 	"message_idR\apayloadR\n" +
-	"propertiesR\x05topic\"}\n" +
+	"propertiesR\x05topic\"\xa2\x01\n" +
 	"\x19RouteQueueMessageResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x120\n" +
-	"\x14client_not_connected\x18\x03 \x01(\bR\x12clientNotConnected\"a\n" +
+	"\x14client_not_connected\x18\x03 \x01(\bR\x12clientNotConnected\x12#\n" +
+	"\rconsumer_busy\x18\x04 \x01(\bR\fconsumerBusy\"a\n" +
 	"\x16RouteQueueBatchRequest\x12G\n" +
-	"\bmessages\x18\x01 \x03(\v2+.fluxmq.cluster.v1.RouteQueueMessageRequestR\bmessages\"\xd3\x01\n" +
+	"\bmessages\x18\x01 \x03(\v2+.fluxmq.cluster.v1.RouteQueueMessageRequestR\bmessages\"\xf8\x01\n" +
 	"\x14RouteQueueBatchError\x12\x14\n" +
 	"\x05index\x18\x01 \x01(\rR\x05index\x12\x1b\n" +
 	"\tclient_id\x18\x02 \x01(\tR\bclientId\x12\x1d\n" +
@@ -3181,7 +3201,8 @@ const file_cluster_v1_broker_proto_rawDesc = "" +
 	"queue_name\x18\x03 \x01(\tR\tqueueName\x12\x14\n" +
 	"\x05error\x18\x04 \x01(\tR\x05error\x120\n" +
 	"\x14client_not_connected\x18\x05 \x01(\bR\x12clientNotConnected\x12!\n" +
-	"\fstale_leader\x18\x06 \x01(\bR\vstaleLeader\"\xac\x01\n" +
+	"\fstale_leader\x18\x06 \x01(\bR\vstaleLeader\x12#\n" +
+	"\rconsumer_busy\x18\a \x01(\bR\fconsumerBusy\"\xac\x01\n" +
 	"\x17RouteQueueBatchResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x12\x1c\n" +

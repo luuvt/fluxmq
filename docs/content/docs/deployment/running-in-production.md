@@ -23,6 +23,8 @@ Production readiness is workload-dependent. Use the benchmark suites in `benchma
 - `broker.max_message_size`: limit payload size, and with it the memory a peer can make the broker buffer before it is authenticated
 - `session.max_offline_queue_size` and `session.max_inflight_messages`: control per-client memory usage
 - `session.max_send_queue_size` and `session.disconnect_on_full`: tune slow-subscriber behavior under fan-out
+- `session.slow_consumer_timeout`: cut subscribers that stop draining their send queue
+- `server.memory_high_watermark`: refuse new MQTT connections near `GOMEMLIMIT` instead of being OOM killed
 - `queues.*.limits`: bound queue depth, message size, and TTL
 
 ## Durability
