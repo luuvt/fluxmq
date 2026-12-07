@@ -41,6 +41,8 @@ const (
 type Config struct {
 	Address         string
 	ShutdownTimeout time.Duration
+	// Handlers are extra routes served on the same listener, such as /metrics.
+	Handlers map[string]http.Handler
 }
 
 // Server provides health check endpoints for monitoring and orchestration.
@@ -72,6 +74,9 @@ func New(cfg Config, b *broker.Broker, cl cluster.Cluster, st storage.Store, log
 	mux.HandleFunc("/health", s.handleHealth)
 	mux.HandleFunc("/ready", s.handleReady)
 	mux.HandleFunc("/cluster/status", s.handleClusterStatus)
+	for pattern, h := range cfg.Handlers {
+		mux.Handle(pattern, h)
+	}
 
 	s.server = &http.Server{
 		Addr:              cfg.Address,

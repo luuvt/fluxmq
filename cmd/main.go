@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	nethttp "net/http"
 	"os"
 	"os/signal"
 	"sort"
@@ -50,6 +51,7 @@ import (
 	"github.com/absmach/fluxmq/server/health"
 	"github.com/absmach/fluxmq/server/http"
 	"github.com/absmach/fluxmq/server/memguard"
+	prommetrics "github.com/absmach/fluxmq/server/metrics"
 	"github.com/absmach/fluxmq/server/otel"
 	"github.com/absmach/fluxmq/server/tcp"
 	"github.com/absmach/fluxmq/server/websocket"
@@ -564,6 +566,7 @@ func main() {
 		qm            *queue.Manager
 		queueLogStore *logStorage.Adapter
 		stopCluster   func() error
+		raftStats     prommetrics.RaftStatser // nil unless queue raft runs
 	)
 	if cfg.Cluster.Enabled {
 		// Build transport TLS config if enabled
@@ -1063,6 +1066,7 @@ func main() {
 
 			if raftCoordinator != nil {
 				qm.SetRaftCoordinator(raftCoordinator)
+				raftStats, _ = raftCoordinator.(prommetrics.RaftStatser)
 			} else if defaultRaftManager != nil {
 				qm.SetRaftManager(defaultRaftManager)
 			}
@@ -1467,10 +1471,35 @@ func main() {
 		}
 	}
 
+	if cfg.Server.PprofAddr != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := prommetrics.ServePprof(ctx, cfg.Server.PprofAddr, logger); err != nil {
+				slog.Error("pprof listener failed", "error", err)
+			}
+		}()
+	}
+
+	if cfg.Server.MetricsPrometheus && !cfg.Server.HealthEnabled {
+		slog.Warn("server.metrics_prometheus has no effect: /metrics is served on the health listener, which is disabled")
+	}
 	if cfg.Server.HealthEnabled {
 		healthCfg := health.Config{
 			Address:         cfg.Server.HealthAddr,
 			ShutdownTimeout: cfg.Server.ShutdownTimeout,
+		}
+		if cfg.Server.MetricsPrometheus {
+			collector := prommetrics.NewCollector(b, nil, nil, logger).WithAMQP(amqp091Broker)
+			if qm != nil {
+				collector = prommetrics.NewCollector(b, qm.QueueStore(), qm.GroupStore(), logger).
+					WithAMQP(amqp091Broker).WithConsumerMetrics(qm)
+			}
+			collector.WithCluster(cl, raftStats)
+			healthCfg.Handlers = map[string]nethttp.Handler{
+				"/metrics": prommetrics.Handler(collector),
+			}
+			slog.Info("Prometheus metrics enabled", "address", cfg.Server.HealthAddr, "path", "/metrics")
 		}
 		healthServer := health.New(healthCfg, b, cl, store, logger)
 

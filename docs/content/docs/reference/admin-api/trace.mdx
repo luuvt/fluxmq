@@ -1,0 +1,45 @@
+---
+title: Client trace
+description: Log every MQTT packet of one client for a while, on one node
+---
+
+`/api/v1/trace` logs each MQTT packet a client sends or receives on **this node** (admin API, `server.admin_api_addr`, default `:8082`),
+one `mqtt_trace` line at INFO per packet. Use it to follow one device without
+raising the log level of the whole broker.
+
+A line carries `client_id`, `dir` (`in`/`out`), `type` and, where the packet has
+them, `packet_id`, `topic`, `qos`, `retain`, `dup` and `payload_bytes`. Payloads,
+usernames and passwords are never logged.
+
+- A trace lasts at most 30 minutes; at most 16 clients are traced at once.
+- It covers the client's current connection and any reconnect while it runs, from
+  the first packet after CONNACK. A client on another node is traced there: call
+  that node's admin API.
+- Traces are kept in memory and end on restart.
+
+## Start or extend
+
+```bash
+curl -X POST http://localhost:8082/api/v1/trace \
+  -d '{"client_id":"device-42","duration":"5m"}'
+# {"client_id":"device-42","until":"2026-12-07T12:05:00Z"}
+```
+
+`duration` is a Go duration. Starting a trace that already runs replaces its end
+time. Errors: `400` for a missing client ID or bad duration, `429` when 16 clients
+are already traced.
+
+## List
+
+```bash
+curl http://localhost:8082/api/v1/trace
+# [{"client_id":"device-42","until":"2026-12-07T12:05:00Z"}]
+```
+
+## Stop
+
+```bash
+curl -X DELETE 'http://localhost:8082/api/v1/trace?client_id=device-42'
+```
+
+`204` on success, `404` when the client is not traced.

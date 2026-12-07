@@ -642,6 +642,13 @@ type ServerConfig struct {
 	HealthEnabled   bool          `yaml:"health_enabled"`
 	MetricsEnabled  bool          `yaml:"metrics_enabled"` // Now enables OTel
 
+	// MetricsPrometheus serves /metrics in the Prometheus text format on the
+	// health listener. Independent of the OTLP push settings.
+	MetricsPrometheus bool `yaml:"metrics_prometheus"`
+	// PprofAddr serves /debug/pprof on its own listener. Empty disables it;
+	// use a loopback address such as 127.0.0.1:6060.
+	PprofAddr string `yaml:"pprof_addr"`
+
 	// OpenTelemetry configuration
 	OtelServiceName     string  `yaml:"otel_service_name"`
 	OtelServiceVersion  string  `yaml:"otel_service_version"`
@@ -2628,6 +2635,7 @@ func (c *Config) validateNoDuplicateBinds() error {
 		{"server.amqp091.internal.addr", c.Server.AMQP091.Internal.Addr},
 		{"server.amqp091.service.addr", c.Server.AMQP091.Service.Addr},
 		{"server.admin_api_addr", c.Server.AdminAPIAddr},
+		{"server.pprof_addr", c.Server.PprofAddr},
 	}
 
 	// The health endpoint only binds when it is enabled, so a disabled one must
