@@ -922,6 +922,15 @@ func (c *EtcdCluster) Nodes() []NodeInfo {
 	return nodes
 }
 
+// EtcdLeaderKnown reports whether the embedded etcd member sees a leader. It
+// reads local raft state only, so it never blocks on the network.
+func (c *EtcdCluster) EtcdLeaderKnown() bool {
+	if c.etcd == nil || c.etcd.Server == nil {
+		return false
+	}
+	return c.etcd.Server.Leader() != 0
+}
+
 // IsLeader checks if this node is the cluster leader.
 func (c *EtcdCluster) IsLeader(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)

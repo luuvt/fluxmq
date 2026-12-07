@@ -204,6 +204,24 @@ func (c *LogicalGroupCoordinator) RaftStats() map[string]map[string]string {
 	return out
 }
 
+// GroupLeaders returns each enabled group's leader ID, empty when it has none.
+func (c *LogicalGroupCoordinator) GroupLeaders() map[string]string {
+	c.mu.RLock()
+	members := make(map[string]GroupReplicator, len(c.groupMembers))
+	for id, r := range c.groupMembers {
+		members[id] = r
+	}
+	c.mu.RUnlock()
+
+	out := make(map[string]string, len(members))
+	for id, r := range members {
+		if r != nil && r.IsEnabled() {
+			out[id] = r.LeaderID()
+		}
+	}
+	return out
+}
+
 // GroupForQueue returns the logical group assigned to a queue.
 func (c *LogicalGroupCoordinator) GroupForQueue(queueName string) string {
 	c.mu.RLock()
