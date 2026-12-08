@@ -89,6 +89,20 @@ type sendItem struct {
 // to coalesce multiple packets into fewer syscalls.
 const sendBufSize = 32 * 1024
 
+// sendBufPool lends send buffers to busy connections; an idle one holds none.
+var sendBufPool = sync.Pool{New: func() any { return bufio.NewWriterSize(nil, sendBufSize) }}
+
+func acquireSendBuf(dst io.Writer) *bufio.Writer {
+	w := sendBufPool.Get().(*bufio.Writer)
+	w.Reset(dst)
+	return w
+}
+
+func releaseSendBuf(w *bufio.Writer) {
+	w.Reset(nil) // drops unflushed bytes and the socket reference
+	sendBufPool.Put(w)
+}
+
 // connection wraps a net.Conn and provides MQTT packet-level I/O with state management.
 type connection struct {
 	conn net.Conn
@@ -97,9 +111,8 @@ type connection struct {
 	// configured. Built once so the write path never allocates.
 	sock    io.Writer
 	reader  io.Reader
-	pr      packetReader  // reused by ReadPacket; only the read goroutine touches it
-	writer  *bufio.Writer // buffered writer for sendLoop; nil in sync mode
-	version int           // 0 = unknown, 3/4 = v3.1/v3.1.1, 5 = v5
+	pr      packetReader // reused by ReadPacket; only the read goroutine touches it
+	version int          // 0 = unknown, 3/4 = v3.1/v3.1.1, 5 = v5
 
 	mu sync.RWMutex
 
@@ -304,7 +317,6 @@ func NewConnectionWithVersion(conn net.Conn, queueSize int, disconnectOnFull boo
 		c.dataCh = make(chan sendItem, queueSize)
 		c.closeCh = make(chan struct{})
 		c.socketClosed = make(chan struct{})
-		c.writer = bufio.NewWriterSize(c.sock, sendBufSize)
 
 		go c.sendLoop()
 	}
@@ -487,11 +499,21 @@ func (c *connection) writeSync(pkt packets.ControlPacket, onSent func()) error {
 func (c *connection) sendLoop() {
 	defer c.closeSocket()
 	defer c.drainSendQueues()
-	w := c.writer
+	// w is borrowed from sendBufPool while there is work and returned before
+	// the loop blocks idle, so an idle connection holds no send buffer.
+	var w *bufio.Writer
+	defer func() {
+		if w != nil {
+			releaseSendBuf(w)
+		}
+	}()
 	// Reusable slice for onSent callbacks; fired after flush.
 	var pending []func()
 
 	for {
+		if w == nil {
+			w = acquireSendBuf(c.sock)
+		}
 		didWork := false
 
 		// Phase 1: Drain pending control packets (up to burst limit).
@@ -571,17 +593,22 @@ func (c *connection) sendLoop() {
 			continue
 		}
 
-		// Phase 4: Block until the next item arrives.
+		// Phase 4: Block until the next item arrives. The last flush emptied w.
+		releaseSendBuf(w)
+		w = nil
 		select {
 		case <-c.closeCh:
+			w = acquireSendBuf(c.sock)
 			c.drainControlOnClose(w, &pending)
 			return
 		case item := <-c.controlCh:
+			w = acquireSendBuf(c.sock)
 			if !c.doPack(w, item, &pending) {
 				return
 			}
 		case item := <-c.dataCh:
 			c.noteDequeued()
+			w = acquireSendBuf(c.sock)
 			if !c.doPack(w, item, &pending) {
 				return
 			}
