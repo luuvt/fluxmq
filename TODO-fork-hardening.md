@@ -219,7 +219,7 @@ testvm: RAM broker phẳng, consumer bị chặn/đóng đúng cấu hình, các
   | Publisher mất kết nối (heartbeat timeout, mất tin trong buffer) | 8 lần | 0 lần |
 
 - [ ] Prod: đổi 5 ms (đề xuất gộp vào lần nâng 0351baf).
-- [~] Code (PR #17 draft, chưa đo e2e): `route_batch_flush_when_idle`; batcher "flush ngay khi không có lô nào đang bay" để publisher tuần tự chỉ tốn RTT.
+- [x] Code (PR #17, đo testvm: publisher tuần tự 50ms 19 → 2153 tin/s, 16 song song 309 → 337): `route_batch_flush_when_idle`; batcher "flush ngay khi không có lô nào đang bay" để publisher tuần tự chỉ tốn RTT.
   Đụng thiết kế `TestNodeBatcherFlushBySize`/`ByDelay`, nên làm thành tuỳ chọn.
 - [ ] Sửa mẫu `deployments/cluster/config/*.yaml` về 5 ms.
 
@@ -274,7 +274,7 @@ commit message.
       Bộ `tests/chaos/` (nhánh `test/chaos-harness`) khai `replication` = stream raft rf3 sync.
       Thêm: fqtest cũ không redial kênh confirm → sau khi node publisher bị restart mọi publish fail
       (t13 s1207 chỉ 590/1500 + 365/1500 được xác nhận) — đã sửa trong bản repo.
-- [~] Đưa t13/t30/tbr vào repo `tests/chaos/` (12-08, PR #16 draft — chưa chạy cụm thật):
+- [~] Đưa t13/t30/tbr vào repo `tests/chaos/` (12-08, PR #16 — chạy testvm 12-08: node-restart, rolling-upgrade rb→p13b, upgrade-rollback 0af40d6⇄p13b đều PASS, mất 0 trùng 0):
       `rolling-upgrade.sh`, `node-restart.sh`, `upgrade-rollback.sh`, `check.py` (mất = 0 → FAIL),
       `make chaos [CHAOS_OLD=]`. Ngưỡng trùng: đặt sau khi có số đo với queue đúng.
 - [ ] CI fork: job thủ công (workflow_dispatch) hoặc chạy đêm trên self-hosted runner testvm cho
