@@ -10,7 +10,7 @@ Quy ước:
 - Comment code tiếng Anh, 1 dòng; lý do/số đo để trong commit message.
 - Mọi thay đổi chạm wire/layout đĩa phải qua mục P2-5 (tương thích).
 
-Thứ tự đề xuất: P0-1 → P0-2 → P1-3 → P2-4 → P2-5 → P2-6 → P3.
+Thứ tự đề xuất: P0-1 → P0-2 → P1-3 → P2-4 → P2-5 → P2-6 → P3. P4 (500K–1M) chỉ khi có nhu cầu quy mô; đo etcd trước.
 
 ---
 
@@ -330,6 +330,57 @@ t13 không tăng trùng.
 
 **Ngoài repo (hạ tầng aiot_cloud).** Chia 3 pod sang 3 máy (podAntiAffinity + PV local-path theo node);
 hiện cả 3 trên prod-radio là điểm chết chung lớn nhất, broker nào cũng vậy.
+
+---
+
+## P4. Quy mô 500K–1M thiết bị (phân tích lý thuyết 12-08, CHƯA đo)
+
+**Bối cảnh.** Ngoại suy từ bench 10K/50K testvm + đọc `cluster/etcd.go`. Kết luận: RAM broker KHÔNG nghẽn
+đầu tiên; nghẽn trước là etcd, nginx, kernel. Kiến trúc hiện tại trần ước ~100–200K thiết bị kể cả khi
+làm hết việc nhỏ/vừa; ≥500K bắt buộc đổi kiến trúc trạng thái client + tầng LB.
+
+**Nút thắt (theo thứ tự sẽ gặp).**
+1. **nginx — cổng nguồn tới broker, trần ~150–190K.** Mỗi conn loa = 1 conn nginx→broker; mỗi bộ
+   (IP nginx, IP:port broker) chỉ ~28–64K cổng nguồn → 3 broker × 1 IP nginx ≈ 3 × 64K, thêm RAM không giúp.
+   RAM nginx ~60 KB/conn kể cả TLS (bench 50K ≈ 3 GiB) → 1M ≈ 60 GB riêng tầng LB. `worker_connections`
+   (prod 10000/worker, trần ~40K) chỉ là cấu hình.
+2. **etcd — nặng nhất.** Mỗi lần loa kết nối ghi `/sessions/<client>` (có lease) + mỗi subscription
+   `/subscriptions/<client>/<filter>`; MỌI node watch cả hai prefix → mỗi node giữ bản sao trạng thái mọi
+   client. 1M loa ≈ 3–4 triệu key, kết nối lại hàng loạt = vài triệu lượt ghi; etcd (raft + fsync) thực tế
+   ~5–20K ghi/s → **sau mất điện/mất mạng diện rộng, chỉ riêng ghi etcd đã mất vài phút**, kéo chậm cả leader
+   election + metadata queue (sự cố "etcd timeout 5s" phóng to). DB etcd mặc định 2–8 GB; event watch nhân
+   theo số node. `pruneOrphanedSubscriptions` Get tuần tự từng client mỗi 5' (fix 548b57e chưa merge) →
+   ở 1M không bao giờ chạy kịp.
+3. **Kernel/k3s.** `nf_conntrack_max` mặc định ~262K, mỗi loa chiếm 2 mục (loa→nginx, nginx→broker) →
+   ~130K loa là đầy bảng, rớt gói im lặng. Thêm: fd, `tcp_mem`, socket buffer. Hiện cả cụm trên 1 máy
+   prod-radio → quy mô này bắt buộc nhiều máy thật.
+4. **CPU bắt tay TLS khi kết nối lại.** RSA-4096 ~490 sign/s/core (testvm CPU `host`) → 1M bắt tay ≈ 2000
+   core-giây (16 core ~2 phút, chưa tính retry). ECDSA P-256 nhanh hơn ~20–50×.
+5. **Lưu lượng message.** 10K loa ≈ 333 msg/s → 1M ≈ 33K msg/s vào stream `events` + ~17K PINGREQ/s.
+   Queue raft, consumer AMQP (device-control, re, timescale-writer), Postgres/Timescale đều phải chịu ×100.
+   `route_batch_max_delay` 50ms đang trần ~20 msg/s/conn chiều xuống loa.
+6. **RAM broker (sau P1-3).** ~51 KB heap + 13 KB stack (2 goroutine) + bản sao session/subscription mọi
+   client trong router mỗi node; tính dư GC ≈ 80–100 KB/conn → 1M ≈ 80–100 GB cả cụm (vd 8–10 node ×
+   100–125K conn × 12–16 GB). Mỗi node +~250 MB cố định (badger + raft); bản sao trạng thái toàn cụm có
+   thể +1–2 GB/node ở 1M. 2M goroutine → GC quét stack nặng (giống CPU node1 bench 50K).
+
+**Việc.**
+- [ ] (nhỏ) Chứng chỉ ECDSA + TLS session resumption cho cổng thiết bị.
+- [ ] (nhỏ) sysctl: `nf_conntrack_max`, fd, `tcp_mem`; ghi vào manifest/hướng dẫn node.
+- [ ] (vừa, bắt buộc từ ~150K) Nhiều IP nguồn nginx (`proxy_bind`) hoặc nhiều LB, hoặc broker tự
+      terminate TLS và LB chỉ chuyển L4.
+- [ ] (vừa, bắt buộc) Merge fix prune 548b57e; bỏ mọi vòng quét etcd theo từng client.
+- [ ] (**lớn, đổi kiến trúc**) Không ghi session/subscription từng client lên etcd: giữ tại node, tìm chủ
+      phiên bằng consistent hashing/gossip; etcd chỉ còn metadata cluster (cách EMQX/Mria tách).
+- [ ] (firmware) Kết nối lại có backoff + jitter để 1M loa không dồn cùng một giây.
+- [ ] (vừa) Gộp goroutine/keepalive mỗi conn (tiếp P1-3), GOMEMLIMIT theo node.
+- [ ] (lớn, ngoài fluxmq) Downstream (queue, consumer, DB) chịu ~33K msg/s.
+
+**Đo trước khi làm.** Bước rẻ nhất: bench riêng etcd trên testvm — 100K client kết nối lại cùng lúc, đo
+thời gian ghi `/sessions` + `/subscriptions`, độ trễ etcd, ảnh hưởng leader election. Cho ngay trần thật
+của etcd mà không cần dựng 1M conn.
+
+**Xong khi.** Có số đo trần etcd (100K reconnect) + kế hoạch kiến trúc trạng thái client được duyệt.
 
 ---
 
