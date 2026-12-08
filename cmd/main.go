@@ -590,6 +590,7 @@ func main() {
 			RouteBatchMaxSize:           cfg.Cluster.Transport.RouteBatchMaxSize,
 			RouteBatchMaxDelay:          cfg.Cluster.Transport.RouteBatchMaxDelay,
 			RouteBatchFlushWorkers:      cfg.Cluster.Transport.RouteBatchFlushWorkers,
+			RouteBatchFlushWhenIdle:     cfg.Cluster.Transport.RouteBatchFlushWhenIdle,
 			TransportTLS:                clusterTLS,
 		}
 

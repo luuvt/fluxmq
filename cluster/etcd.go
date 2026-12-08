@@ -157,6 +157,7 @@ type EtcdCluster struct {
 	routeBatchMaxSize      int
 	routeBatchMaxDelay     time.Duration
 	routeBatchFlushWorkers int
+	routeBatchFlushIdle    bool
 	forwardBatcher         *nodeBatcher[*clusterv1.ForwardPublishRequest]
 	queueBatcher           *nodeBatcher[QueueDelivery]
 
@@ -194,6 +195,7 @@ type EtcdConfig struct {
 	RouteBatchMaxSize           int
 	RouteBatchMaxDelay          time.Duration
 	RouteBatchFlushWorkers      int
+	RouteBatchFlushWhenIdle     bool
 
 	// Transport TLS configuration
 	TransportTLS *TransportTLSConfig
@@ -356,6 +358,7 @@ func NewEtcdCluster(cfg *EtcdConfig, localStore storage.Store, logger *slog.Logg
 	if c.routeBatchMaxDelay <= 0 {
 		c.routeBatchMaxDelay = defaultRouteBatchMaxDelay
 	}
+	c.routeBatchFlushIdle = cfg.RouteBatchFlushWhenIdle
 	c.routeBatchFlushWorkers = cfg.RouteBatchFlushWorkers
 	if c.routeBatchFlushWorkers <= 0 {
 		c.routeBatchFlushWorkers = defaultRouteBatchFlushWorkers
@@ -390,6 +393,7 @@ func NewEtcdCluster(cfg *EtcdConfig, localStore storage.Store, logger *slog.Logg
 				return c.transport.SendRouteQueueBatch(ctx, nodeID, items)
 			},
 			withItemRelease(func(delivery QueueDelivery) { message.Release(delivery.Message) }),
+			withFlushWhenIdle[QueueDelivery](c.routeBatchFlushIdle),
 		)
 	}
 
@@ -2011,6 +2015,7 @@ func (c *EtcdCluster) SetForwardPublishHandler(handler ForwardPublishHandler) {
 			func(ctx context.Context, nodeID string, items []*clusterv1.ForwardPublishRequest) error {
 				return c.transport.SendForwardPublishBatch(ctx, nodeID, items)
 			},
+			withFlushWhenIdle[*clusterv1.ForwardPublishRequest](c.routeBatchFlushIdle),
 		)
 	}
 }

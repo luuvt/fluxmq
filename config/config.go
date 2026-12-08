@@ -1070,6 +1070,10 @@ type TransportConfig struct {
 	RouteBatchMaxSize      int           `yaml:"route_batch_max_size"`
 	RouteBatchMaxDelay     time.Duration `yaml:"route_batch_max_delay"`
 	RouteBatchFlushWorkers int           `yaml:"route_batch_flush_workers"`
+	// RouteBatchFlushWhenIdle sends a batch at once when none to that node is
+	// in flight, so a caller publishing one message at a time waits a round
+	// trip instead of route_batch_max_delay. Under load batches still form.
+	RouteBatchFlushWhenIdle bool `yaml:"route_batch_flush_when_idle"`
 
 	// RoutePublishTimeout is the maximum time to wait for a cross-cluster
 	// publish to complete (including retries). Zero uses the default (15s).

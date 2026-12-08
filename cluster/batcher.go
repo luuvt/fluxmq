@@ -62,6 +62,9 @@ type nodeBatcher[T any] struct {
 	idleTimeout   time.Duration
 	sendTimeout   time.Duration
 	resultTimeout time.Duration
+	// flushWhenIdle sends a batch without waiting maxDelay when no batch to
+	// the node is in flight, so a lone caller waits one round trip, not the delay.
+	flushWhenIdle bool
 
 	mu      sync.Mutex
 	workers map[string]*nodeWorker[T]
@@ -72,6 +75,11 @@ type batcherOption[T any] func(*nodeBatcher[T])
 // withItemRelease sets the function that ends the batcher's ownership of an item.
 func withItemRelease[T any](release func(T)) batcherOption[T] {
 	return func(b *nodeBatcher[T]) { b.releaseFn = release }
+}
+
+// withFlushWhenIdle sends at once while no batch to the node is in flight.
+func withFlushWhenIdle[T any](on bool) batcherOption[T] {
+	return func(b *nodeBatcher[T]) { b.flushWhenIdle = on }
 }
 
 func newNodeBatcher[T any](
@@ -215,6 +223,7 @@ func (b *nodeBatcher[T]) retire(nodeID string, worker *nodeWorker[T]) bool {
 
 func (b *nodeBatcher[T]) runWorker(nodeID string, worker *nodeWorker[T]) {
 	sem := make(chan struct{}, b.flushWorkers)
+	var inFlight atomic.Int32 // batches to this node being sent
 	idle := time.NewTimer(b.idleTimeout)
 	defer idle.Stop()
 
@@ -230,7 +239,14 @@ func (b *nodeBatcher[T]) runWorker(nodeID string, worker *nodeWorker[T]) {
 			idle.Reset(b.idleTimeout)
 		case first := <-worker.ch:
 			idle.Stop()
-			pending, items, stopped := b.collect(worker.ch, first)
+			var pending []batchRequest[T]
+			var items []T
+			var stopped bool
+			if b.flushWhenIdle && inFlight.Load() == 0 {
+				pending, items = b.collectReady(worker.ch, first)
+			} else {
+				pending, items, stopped = b.collect(worker.ch, first)
+			}
 			if stopped {
 				b.finish(pending, errBatcherStopped)
 				b.drainUntilIdle(nodeID, worker)
@@ -246,9 +262,12 @@ func (b *nodeBatcher[T]) runWorker(nodeID string, worker *nodeWorker[T]) {
 				return
 			}
 
+			inFlight.Add(1)
 			go func(items []T, pending []batchRequest[T]) {
 				defer func() { <-sem }()
-				b.finish(pending, b.flush(nodeID, items))
+				err := b.flush(nodeID, items)
+				inFlight.Add(-1)
+				b.finish(pending, err)
 			}(items, pending)
 			idle.Reset(b.idleTimeout)
 		}
@@ -275,6 +294,23 @@ func (b *nodeBatcher[T]) collect(ch <-chan batchRequest[T], first batchRequest[T
 		}
 	}
 	return pending, items, false
+}
+
+// collectReady gathers first and whatever is already queued, up to maxSize,
+// without waiting.
+func (b *nodeBatcher[T]) collectReady(ch <-chan batchRequest[T], first batchRequest[T]) ([]batchRequest[T], []T) {
+	pending := []batchRequest[T]{first}
+	items := append([]T(nil), first.items...)
+	for len(items) < b.maxSize {
+		select {
+		case req := <-ch:
+			pending = append(pending, req)
+			items = append(items, req.items...)
+		default:
+			return pending, items
+		}
+	}
+	return pending, items
 }
 
 // drainUntilIdle fails every request queued after the batcher stopped,
