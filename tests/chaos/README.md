@@ -11,6 +11,11 @@ and take 10–25 minutes each, so they are run by hand, not in CI.
 | `node-restart.sh IMAGE [cycles] [out]`   | Stops and starts node3 (graceful, 10s) `cycles` times; both consumers sit on node3.              | a confirmed message is missing; panic/ERROR                                |
 | `upgrade-rollback.sh OLD NEW [out]`      | Upgrade with backup, rollback with restore, restart, upgrade again (`initdata/` steps).          | a phase misses its batch or gets an older batch again; panic/ERROR         |
 
+`upgrade-rollback.sh` only means something when OLD and NEW use different
+data layouts: with the same layout no backup is taken and the restore step
+fails by design. Run it across a layout change, for example 0af40d6 (layout
+1) and any later build.
+
 Each script prints one line per consumer and ends with `RESULT PASS` or
 `RESULT FAIL` (exit status 1). Duplicates are reported but do not fail a
 run: redelivery around a restart is expected today.
