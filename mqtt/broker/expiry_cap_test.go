@@ -9,6 +9,7 @@ import (
 	"math"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/absmach/fluxmq/config"
 	v5 "github.com/absmach/fluxmq/mqtt/packets/v5"
@@ -98,7 +99,9 @@ func TestMaxExpiryIntervalLeavesSmallerValues(t *testing.T) {
 
 	zero := uint32(0)
 	disconnect(&zero)
-	require.Nil(t, b.sessionsMap.Get(clientID), "zero expiry still ends the session")
+	// The disconnect callback runs on its own goroutine.
+	require.Eventually(t, func() bool { return b.sessionsMap.Get(clientID) == nil }, 2*time.Second, 5*time.Millisecond,
+		"zero expiry still ends the session")
 }
 
 func TestPersistentV3ExpiryCapped(t *testing.T) {
