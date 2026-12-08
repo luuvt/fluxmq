@@ -384,8 +384,11 @@ nginx TLS, `docker restart nginx` → rớt cùng lúc; đếm thời gian tới
   breaker theo peer mở sau 5 lỗi, đóng 10 s (`cluster/circuit.go`) → MỌI takeover tới node đó fail ngay
   (`circuit open for peer`) → CONNECT bị từ chối, loa thử lại → vòng lặp. Breaker dùng chung với
   publish/route nên lúc đó định tuyến tin sang node đó cũng bị chặn.
-  Hướng sửa (chưa làm): takeover không tính vào breaker (hoặc breaker riêng), giới hạn takeover đồng
-  thời mỗi peer + hàng đợi thay vì fail; trả CONNACK "server busy" để loa backoff.
+  **ĐÃ SỬA PR #18** (12-08): gốc thật là khoá phiên Sharded 128 ngăn bị CONNECT giữ khi chờ RPC →
+  node cũ chờ khoá p50 6 s/max 90 s. Sửa: keylock.Exact theo client + hãm 128 KV etcd/node (interceptor)
+  + leaseRecoveryMu RWMutex + dọn khoá takeover kẹt (bug có sẵn: 524/10K loa kẹt vĩnh viễn) + breaker
+  riêng + v5 Server Busy. 10K phiên bền 160 → 11,1 s, 0 ERROR; 30K: main không hồi phục, PR 38 s.
+  Còn: takeover khác node trả session_present=false (có sẵn).
 - #15 chỉ bớt ~3% ghi etcd vì phiên bền vẫn ghi lại session/ownership/takeover lock; khoản lớn nằm ở
   takeover (P2-6 ý 2/3).
 - **Prod hiện không bị**: log 48h cả 3 pod chỉ 1 lần "session taken over" → loa đang dùng clean
