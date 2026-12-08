@@ -30,6 +30,7 @@ import (
 	"github.com/absmach/fluxmq/broker/webhook"
 	"github.com/absmach/fluxmq/cluster"
 	"github.com/absmach/fluxmq/config"
+	"github.com/absmach/fluxmq/internal/dataformat"
 	"github.com/absmach/fluxmq/internal/httpclient"
 	"github.com/absmach/fluxmq/internal/wiring"
 	logStorage "github.com/absmach/fluxmq/logstorage"
@@ -528,6 +529,13 @@ func main() {
 		"cluster_enabled", cfg.Cluster.Enabled,
 		"log_level", cfg.Log.Level)
 
+	// Refuse data written by a newer layout before anything opens it.
+	dataLayout, err := dataformat.Check(cfg.Storage.BadgerDir)
+	if err != nil {
+		slog.Error("Refusing to open the data directory", "dir", cfg.Storage.BadgerDir, "error", err)
+		os.Exit(1)
+	}
+
 	var (
 		store            storage.Store
 		closeBrokerStore func() error
@@ -915,6 +923,15 @@ func main() {
 					"hint", "set ack_durability: buffered, or use a queue log that supports durable sync")
 				os.Exit(1)
 			}
+		}
+
+		// The queue log migrated any older layout while opening.
+		if dataLayout != dataformat.Current {
+			if err := dataformat.Write(cfg.Storage.BadgerDir, dataformat.Current); err != nil {
+				slog.Error("Failed to record the data layout", "dir", cfg.Storage.BadgerDir, "error", err)
+				os.Exit(1)
+			}
+			slog.Info("Recorded data layout", "dir", cfg.Storage.BadgerDir, "from", dataLayout, "to", dataformat.Current)
 		}
 
 		// The store is released by the deferred teardown registered before
