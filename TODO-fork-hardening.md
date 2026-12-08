@@ -279,8 +279,12 @@ commit message.
       `make chaos [CHAOS_OLD=]`. Ngưỡng trùng: đặt sau khi có số đo với queue đúng.
 - [ ] CI fork: job thủ công (workflow_dispatch) hoặc chạy đêm trên self-hosted runner testvm cho
       `tests/chaos/` — gate trước khi tag bản release.
-- [ ] MQTT persistent session: kiểm lại khi client chuyển node (takeover giữa node): inflight QoS1/2 và
-      offline queue có đi theo không; thêm test.
+- [~] MQTT persistent session khi chuyển node (12-08, PR #19 abedf0f7e, chưa merge): takeover trả
+      `session_present=0` và inflight QoS1/2 chưa ack **kẹt mãi** (main: không gửi lại sau 150 s; sửa: DUP
+      sau 0,01 s). Gốc: handler dùng `!isNew` thay `claim.continuesSession`; inflight khôi phục có
+      SentAt=0 nên retry không chọn. Còn: kiểm offline queue đi theo khi takeover (chưa đo e2e).
+- [ ] Test chập chờn có sẵn: `TestMaxExpiryIntervalLeavesSmallerValues` FAIL 17–23/60 lần `-race` trên
+      main (session chưa bị xoá ngay sau DISCONNECT expiry 0).
 
 **Xong khi.** t13 trùng ≤ 50/batch, mất 0 ở 3 lần chạy liên tiếp; chaos tests chạy được bằng 1 lệnh
 `make chaos` trên testvm.
