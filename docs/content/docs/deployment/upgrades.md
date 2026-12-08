@@ -45,3 +45,40 @@ upgrade.
   resumes.
 - If the change cannot be undone by a downgrade command, mark it one-way here
   and in the release notes, and back up `storage.badger_dir` before upgrading.
+
+## Kubernetes: back up before a one-way upgrade
+
+A StatefulSet can take the backup itself, while the broker is stopped, with
+an init container on the same volume. It copies the data only while it is
+still in the old layout, so restarts after the upgrade keep the first copy
+and a retry after a rollback takes a fresh one. Set `MARK` to a path that
+exists only in the new layout (for layout 2, `data/queue/queue-logs`):
+
+```yaml
+initContainers:
+  - name: backup-before-upgrade
+    image: alpine:3.22
+    env:
+      - name: MARK
+        value: /var/lib/fluxmq/data/queue/queue-logs
+    command: ["/bin/sh", "-c"]
+    args:
+      - |
+        set -e
+        D=/var/lib/fluxmq/data; B=/var/lib/fluxmq/backup-before-upgrade
+        if [ -e "$MARK" ]; then echo "already migrated, keeping $B"; exit 0; fi
+        rm -rf "$B"; mkdir -p "$B"
+        [ -d "$D" ] && cp -a "$D" "$B/data"
+        date -u +%FT%TZ > "$B/DONE"
+    volumeMounts:
+      - name: data
+        mountPath: /var/lib/fluxmq
+```
+
+The volume needs room for a second copy of the data. To roll back, run the
+reverse step before the older release starts: move the migrated `data/`
+aside and copy `backup-before-upgrade/data` back, refusing to start if
+`DONE` is missing. `tests/chaos/initdata/` has both steps as scripts, and
+`tests/chaos/upgrade-rollback.sh` exercises them across a rolling upgrade
+and rollback. Remove the init container and the backup once a rollback is
+no longer wanted.
