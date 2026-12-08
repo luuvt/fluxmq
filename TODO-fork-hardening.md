@@ -282,9 +282,11 @@ commit message.
 restore; bản cũ chạy trên data mới thì kẹt consumer, mất message im lặng (tur.sh).
 
 **Việc.**
-- [ ] File `data/FORMAT` ghi version layout. Broker khởi động: version lạ (mới hơn) → từ chối chạy với
-      lỗi rõ ràng (thay vì chạy sai im lặng). Backport check này lên bản trước nếu còn dùng.
-- [ ] Quy tắc: mỗi đổi layout có migration + (nếu được) lệnh hạ cấp `fluxmq migrate --down`; không được
+- [x] File `data/FORMAT` ghi version layout (12-08, nhánh `feat/p2-5-data-format` 78a54f356, chưa
+      push/PR): `storage.badger_dir/FORMAT` = "fluxmq-data-format 2"; mới hơn/hỏng → thoát trước khi mở
+      dữ liệu; chưa có → mở, migrate, rồi ghi. testvm: 6 tình huống chạy binary thật đúng. Không backport:
+      prod chỉ từng có layout 2, bản cũ không đọc FORMAT nên chỉ bảo vệ rollback từ sau bản này.
+- [~] Quy tắc (đã ghi ở docs `deployment/upgrades`, chưa có `migrate --down`): mỗi đổi layout có migration + (nếu được) lệnh hạ cấp `fluxmq migrate --down`; không được
       thì CHANGELOG ghi "một chiều" + checklist backup.
 - [ ] Proto cluster (gRPC giữa node): có `buf breaking` (đang có `proto-breaking`) — thêm test chạy
       cluster 3 node lẫn bản N và N-1 (image cũ + mới) trong `tests/chaos/`.
@@ -349,8 +351,8 @@ làm hết việc nhỏ/vừa; ≥500K bắt buộc đổi kiến trúc trạng 
    client. 1M loa ≈ 3–4 triệu key, kết nối lại hàng loạt = vài triệu lượt ghi; etcd (raft + fsync) thực tế
    ~5–20K ghi/s → **sau mất điện/mất mạng diện rộng, chỉ riêng ghi etcd đã mất vài phút**, kéo chậm cả leader
    election + metadata queue (sự cố "etcd timeout 5s" phóng to). DB etcd mặc định 2–8 GB; event watch nhân
-   theo số node. `pruneOrphanedSubscriptions` Get tuần tự từng client mỗi 5' (fix 548b57e chưa merge) →
-   ở 1M không bao giờ chạy kịp.
+   theo số node. `pruneOrphanedSubscriptions` mỗi 5' (548b57e đã đổi sang 2 lần đọc range, có trên prod)
+   vẫn quét toàn bộ /sessions + /subscriptions → ở 1M mỗi lượt kéo vài trăm MB từ etcd.
 3. **Kernel/k3s.** `nf_conntrack_max` mặc định ~262K, mỗi loa chiếm 2 mục (loa→nginx, nginx→broker) →
    ~130K loa là đầy bảng, rớt gói im lặng. Thêm: fd, `tcp_mem`, socket buffer. Hiện cả cụm trên 1 máy
    prod-radio → quy mô này bắt buộc nhiều máy thật.
@@ -369,7 +371,8 @@ làm hết việc nhỏ/vừa; ≥500K bắt buộc đổi kiến trúc trạng 
 - [ ] (nhỏ) sysctl: `nf_conntrack_max`, fd, `tcp_mem`; ghi vào manifest/hướng dẫn node.
 - [ ] (vừa, bắt buộc từ ~150K) Nhiều IP nguồn nginx (`proxy_bind`) hoặc nhiều LB, hoặc broker tự
       terminate TLS và LB chỉ chuyển L4.
-- [ ] (vừa, bắt buộc) Merge fix prune 548b57e; bỏ mọi vòng quét etcd theo từng client.
+- [ ] (vừa, bắt buộc) Bỏ các vòng quét toàn bộ etcd theo chu kỳ (prune: 548b57e đã gom thành 2 range
+      read, nhưng vẫn quét hết mọi client).
 - [ ] (**lớn, đổi kiến trúc**) Không ghi session/subscription từng client lên etcd: giữ tại node, tìm chủ
       phiên bằng consistent hashing/gossip; etcd chỉ còn metadata cluster (cách EMQX/Mria tách).
 - [ ] (firmware) Kết nối lại có backoff + jitter để 1M loa không dồn cùng một giây.
