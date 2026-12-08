@@ -219,7 +219,7 @@ testvm: RAM broker phẳng, consumer bị chặn/đóng đúng cấu hình, các
   | Publisher mất kết nối (heartbeat timeout, mất tin trong buffer) | 8 lần | 0 lần |
 
 - [ ] Prod: đổi 5 ms (đề xuất gộp vào lần nâng 0351baf).
-- [ ] Code: batcher "flush ngay khi không có lô nào đang bay" để publisher tuần tự chỉ tốn RTT.
+- [~] Code (PR #17 draft, chưa đo e2e): `route_batch_flush_when_idle`; batcher "flush ngay khi không có lô nào đang bay" để publisher tuần tự chỉ tốn RTT.
   Đụng thiết kế `TestNodeBatcherFlushBySize`/`ByDelay`, nên làm thành tuỳ chọn.
 - [ ] Sửa mẫu `deployments/cluster/config/*.yaml` về 5 ms.
 
@@ -234,7 +234,10 @@ testvm: RAM broker phẳng, consumer bị chặn/đóng đúng cấu hình, các
 - [ ] Đo trước, sửa sau: bench 10K/20K conn idle trên testvm (CPU `host`), `pprof heap` + `inuse_space`
       theo hàm, chia: bộ đệm đọc/ghi, goroutine stack, session struct, subscription trie, queue state.
       Ghi bảng kết quả vào mục này.
-- [ ] Bộ đệm đọc/ghi: không giữ `bufio.Reader/Writer` cố định cho conn idle — dùng `sync.Pool` lấy khi
+- [x] 12-08 PR #13 (xếp trên #11): bộ đệm ghi từ pool (80ea65e78) + hàng đợi gửi lớn dần (610dc7ed2).
+      Heap/conn idle 119 → 51 KB; 50K qua nginx RAM node ~2,07 → ~1,3 GiB, CPU/độ trễ như cũ. Còn lại:
+      stack 2 goroutine/conn (~13 KB), heap ~51 KB rải nhiều chỗ nhỏ.
+- [x] (gộp vào dòng trên) Bộ đệm đọc/ghi: không giữ `bufio.Reader/Writer` cố định cho conn idle — dùng `sync.Pool` lấy khi
       có dữ liệu, trả khi rảnh (kiểu "lazy buffer").
 - [ ] Goroutine/conn: đếm goroutine mỗi kết nối (reader, writer, keepalive, …); gộp keepalive vào 1
       timer wheel chung thay vì timer/goroutine riêng.
@@ -271,7 +274,7 @@ commit message.
       Bộ `tests/chaos/` (nhánh `test/chaos-harness`) khai `replication` = stream raft rf3 sync.
       Thêm: fqtest cũ không redial kênh confirm → sau khi node publisher bị restart mọi publish fail
       (t13 s1207 chỉ 590/1500 + 365/1500 được xác nhận) — đã sửa trong bản repo.
-- [~] Đưa t13/t30/tbr vào repo `tests/chaos/` (12-08, nhánh `test/chaos-harness`, chưa commit/chạy):
+- [~] Đưa t13/t30/tbr vào repo `tests/chaos/` (12-08, PR #16 draft — chưa chạy cụm thật):
       `rolling-upgrade.sh`, `node-restart.sh`, `upgrade-rollback.sh`, `check.py` (mất = 0 → FAIL),
       `make chaos [CHAOS_OLD=]`. Ngưỡng trùng: đặt sau khi có số đo với queue đúng.
 - [ ] CI fork: job thủ công (workflow_dispatch) hoặc chạy đêm trên self-hosted runner testvm cho
@@ -290,8 +293,7 @@ commit message.
 restore; bản cũ chạy trên data mới thì kẹt consumer, mất message im lặng (tur.sh).
 
 **Việc.**
-- [x] File `data/FORMAT` ghi version layout (12-08, nhánh `feat/p2-5-data-format` 78a54f356, chưa
-      push/PR): `storage.badger_dir/FORMAT` = "fluxmq-data-format 2"; mới hơn/hỏng → thoát trước khi mở
+- [x] File `data/FORMAT` ghi version layout (12-08, PR #14 `feat/p2-5-data-format`): `storage.badger_dir/FORMAT` = "fluxmq-data-format 2"; mới hơn/hỏng → thoát trước khi mở
       dữ liệu; chưa có → mở, migrate, rồi ghi. testvm: 6 tình huống chạy binary thật đúng. Không backport:
       prod chỉ từng có layout 2, bản cũ không đọc FORMAT nên chỉ bảo vệ rollback từ sau bản này.
 - [~] Quy tắc (đã ghi ở docs `deployment/upgrades`, chưa có `migrate --down`): mỗi đổi layout có migration + (nếu được) lệnh hạ cấp `fluxmq migrate --down`; không được
@@ -334,7 +336,7 @@ không nhận lại client nào cho tới khi node khác restart (client không 
 - [ ] etcd trên đường nóng: rà các lời gọi etcd đồng bộ khi publish/subscribe/connect; chuyển sang cache
       cục bộ + watch, chỉ ghi bất đồng bộ; timeout ngắn + retry có jitter. Đo `fluxmq_etcd_request_*`
       (P0-1) trước.
-      **Rà 12-08 (đọc code, chưa đo):** mỗi lần loa MQTT kết nối lại (cluster bật) đi qua etcd
+      **Rà 12-08 (đọc code, chưa đo):** hướng 1 (bỏ ghi khi SUBSCRIBE lại không đổi) = PR #15. mỗi lần loa MQTT kết nối lại (cluster bật) đi qua etcd
       ~5–8 lượt, trong đó 2–4 lượt GHI:
       | Bước | Hàm | etcd |
       |---|---|---|
