@@ -61,6 +61,28 @@ Doubles the growth threshold before GC triggers. A conservative middle ground th
 
 Leave both unset. Suitable for development, testing, and low-throughput deployments where GC overhead is negligible.
 
+## Sizing Memory for Connections
+
+Measured on a three-node cluster behind an nginx TLS proxy, with MQTT
+`session.max_send_queue_size: 1000` (asynchronous send queues):
+
+| Per node                                   | Resident memory |
+| ------------------------------------------ | --------------- |
+| Fixed: Badger memtable arena, Raft, etcd   | ~250–300 MiB    |
+| Each idle connection                       | ~35 KiB         |
+| Each connection with light traffic         | ~65–75 KiB      |
+
+For example, 50,000 devices spread over three nodes (about 16,700 each,
+one message every 30 s) held 1.2–1.35 GiB per node. Size a node as roughly
+`300 MiB + 75 KiB × connections`, then set the container limit about 40%
+above that and `GOMEMLIMIT` to 80% of the container limit.
+
+Keep that headroom. With `GOMEMLIMIT` close to the working set the runtime
+collects almost continuously: a node carrying AMQP consumers at 50,000
+devices spent most of its CPU in the GC with a 2.5 GiB limit and a 2 GiB
+working set. `server.memory_high_watermark` (a fraction of `GOMEMLIMIT`)
+refuses new MQTT connections before that point is reached.
+
 ## GC Diagnostics
 
 To verify whether GC is impacting your workload, enable per-cycle GC logging:

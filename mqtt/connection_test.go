@@ -710,3 +710,58 @@ func TestTryWriteDataPacket_SlowConsumerDisabledByDefault(t *testing.T) {
 	require.NotErrorIs(t, err, core.ErrSlowConsumer)
 	require.False(t, core.SlowConsumer(conn))
 }
+
+// TestAsyncConnectionConcurrentWritersOverPipe pushes data and control
+// packets from many goroutines through a small send queue to a slow reader,
+// and checks every packet arrives once and in order per writer.
+func TestAsyncConnectionConcurrentWritersOverPipe(t *testing.T) {
+	server, client := createMockTCPConnection(t)
+	conn := core.NewConnection(server, 4, false)
+
+	const writers, perWriter = 6, 400
+	var wg sync.WaitGroup
+	for w := range writers {
+		wg.Go(func() {
+			for i := range perWriter {
+				id := uint16(w*perWriter + i + 1)
+				var err error
+				if w%3 == 0 {
+					err = conn.WritePacket(&v3.PubAck{FixedHeader: v3.FixedHeader{PacketType: v3.PubAckType}, ID: id})
+				} else {
+					err = conn.WriteDataPacket(publishPacket(id), nil)
+				}
+				if err != nil {
+					t.Errorf("writer %d: %v", w, err)
+					return
+				}
+			}
+		})
+	}
+
+	last := make([]int, writers)
+	for i := range last {
+		last[i] = -1
+	}
+	require.NoError(t, client.SetReadDeadline(time.Now().Add(30*time.Second)))
+	for n := 0; n < writers*perWriter; n++ {
+		pkt, err := v3.ReadPacket(client)
+		require.NoError(t, err, "after %d packets", n)
+		var id uint16
+		switch p := pkt.(type) {
+		case *v3.Publish:
+			id = p.ID
+		case *v3.PubAck:
+			id = p.ID
+		default:
+			t.Fatalf("unexpected packet %T", pkt)
+		}
+		w, seq := int(id-1)/perWriter, int(id-1)%perWriter
+		require.Greater(t, seq, last[w], "writer %d out of order", w)
+		last[w] = seq
+		if n%50 == 0 {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	wg.Wait()
+	require.NoError(t, conn.Close())
+}
