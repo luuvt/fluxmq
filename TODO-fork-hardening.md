@@ -326,6 +326,25 @@ không nhận lại client nào cho tới khi node khác restart (client không 
 - [ ] etcd trên đường nóng: rà các lời gọi etcd đồng bộ khi publish/subscribe/connect; chuyển sang cache
       cục bộ + watch, chỉ ghi bất đồng bộ; timeout ngắn + retry có jitter. Đo `fluxmq_etcd_request_*`
       (P0-1) trước.
+      **Rà 12-08 (đọc code, chưa đo):** mỗi lần loa MQTT kết nối lại (cluster bật) đi qua etcd
+      ~5–8 lượt, trong đó 2–4 lượt GHI:
+      | Bước | Hàm | etcd |
+      |---|---|---|
+      | CONNECT: kiểm chủ phiên | `GetSessionOwner` (session.go ~114) | Get linearizable — dù đã có `ownerCache` được watch |
+      | CONNECT: phiên cũ có gì | `sessionSubscriptions` → `GetSubscriptionsForClient` | Get |
+      | CONNECT: nhận quyền | `AcquireSession` | Txn (+Txn renew nếu claim cũ của chính node) |
+      | Phiên mới: dọn sub mồ côi | `removeOrphanedClusterSubscriptions` | Get (+Delete nếu có) |
+      | Khôi phục sub (session.go ~1281) / mỗi SUBSCRIBE (subscribe.go ~107) | `AddSubscription` | Get + Txn **mỗi filter, kể cả khi y hệt bản đã lưu** |
+      | DISCONNECT | `ReleaseSession` (+`RemoveAllSubscriptions` nếu clean) | Txn (+Delete) |
+      AMQP: `AcquireSession` mỗi connection (connection.go ~316), `AddSubscription` mỗi consume
+      (channel.go ~1698). Hướng sửa (giữ đúng ngữ nghĩa, Txn `AcquireSession` vẫn là nguồn quyết định):
+      1. `AddSubscription`: đọc từ cache watch (`subTrie`/cache theo client, có ModRevision) thay Get;
+         **bỏ Txn khi sub không đổi** → loa đăng ký lại cùng topic không còn ghi etcd.
+      2. `GetSessionOwner` trên CONNECT: dùng `ownerCache` làm gợi ý; cache cũ → `AcquireSession` trả
+         `SessionOwnedError` → lúc đó mới takeover (đường hiếm).
+      3. Gộp đọc sub phiên cũ vào cùng Txn với claim (Then: OpGet sub) → bớt 1 round trip.
+      Ước: ghi etcd mỗi lần kết nối lại 2–4 → 1 (claim), đọc ~4 → 0–1. Cần cho cả P4 (reconnect hàng
+      loạt). Đo trước/sau bằng bench etcd 100K reconnect (P4).
 
 **Xong khi.** Rolling 3 node trên testvm với 21 client service giả lập: 0 lỗi phía client ngoài retry;
 t13 không tăng trùng.
