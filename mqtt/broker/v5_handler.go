@@ -164,8 +164,12 @@ func (h *v5Handler) HandleConnect(ctx context.Context, conn core.Connection, pkt
 		}
 		h.broker.telemetry.stats.IncrementProtocolErrors()
 		connAckCode := byte(v5.ConnAckUnspecifiedError)
-		if errors.Is(err, ErrMaxSessionsExceeded) {
+		switch {
+		case errors.Is(err, ErrMaxSessionsExceeded):
 			connAckCode = v5.ConnAckQuotaExceeded
+		case errors.Is(err, ErrSessionTakeoverFailed), errors.Is(err, cluster.ErrTakeoverInProgress):
+			// The session is moving between nodes; a retry can succeed.
+			connAckCode = v5.ConnAckServerBusy
 		}
 		// An unspecified error tells the client nothing, so the reason has to
 		// be on this side or the refusal cannot be diagnosed at all.

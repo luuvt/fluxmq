@@ -136,8 +136,8 @@ type Broker struct {
 	telemetry brokerTelemetry
 	cfg       brokerConfig
 
-	sessionLocks  keylock.Sharded
-	globalMu      sync.Mutex // protects lifecycle (Close, transferActiveSessions, expireSessions)
+	sessionLocks  keylock.Exact // per client ID; a holder may wait on a remote takeover
+	globalMu      sync.Mutex    // protects lifecycle (Close, transferActiveSessions, expireSessions)
 	wg            sync.WaitGroup
 	sessionsMap   session.Cache
 	router        Router

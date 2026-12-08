@@ -134,20 +134,21 @@ type QueueDeliveryFence interface {
 
 // Transport handles inter-broker communication using Connect protocol.
 type Transport struct {
-	mu             sync.RWMutex
-	nodeID         string
-	bindAddr       string
-	httpServer     *http.Server
-	listener       net.Listener
-	peerClients    map[string]clusterv1connect.BrokerServiceClient
-	breakers       *peerBreakers
-	logger         *slog.Logger
-	handler        MessageHandler
-	queueHandler   QueueHandler
-	forwardHandler ForwardPublishHandler
-	stopCh         chan struct{}
-	tlsConfig      *TransportTLSConfig
-	httpClient     *http.Client
+	mu               sync.RWMutex
+	nodeID           string
+	bindAddr         string
+	httpServer       *http.Server
+	listener         net.Listener
+	peerClients      map[string]clusterv1connect.BrokerServiceClient
+	breakers         *peerBreakers
+	takeoverBreakers *peerBreakers // separate, so takeover timeouts cannot cut off routing
+	logger           *slog.Logger
+	handler          MessageHandler
+	queueHandler     QueueHandler
+	forwardHandler   ForwardPublishHandler
+	stopCh           chan struct{}
+	tlsConfig        *TransportTLSConfig
+	httpClient       *http.Client
 }
 
 // NewTransport creates a new Connect transport.
@@ -158,14 +159,15 @@ func NewTransport(nodeID, bindAddr string, handler MessageHandler, tlsCfg *Trans
 	var err error
 
 	t := &Transport{
-		nodeID:      nodeID,
-		bindAddr:    bindAddr,
-		peerClients: make(map[string]clusterv1connect.BrokerServiceClient),
-		breakers:    newPeerBreakers(),
-		logger:      logger,
-		handler:     handler,
-		stopCh:      make(chan struct{}),
-		tlsConfig:   tlsCfg,
+		nodeID:           nodeID,
+		bindAddr:         bindAddr,
+		peerClients:      make(map[string]clusterv1connect.BrokerServiceClient),
+		breakers:         newPeerBreakers(),
+		takeoverBreakers: newPeerBreakers(),
+		logger:           logger,
+		handler:          handler,
+		stopCh:           make(chan struct{}),
+		tlsConfig:        tlsCfg,
 	}
 
 	if tlsCfg != nil {
@@ -846,7 +848,7 @@ func (t *Transport) SendPublish(ctx context.Context, nodeID, clientID string, ms
 func (t *Transport) SendTakeover(ctx context.Context, nodeID, clientID, fromNode, toNode string, identity *SessionIdentityGuard) (*clusterv1.SessionState, error) {
 	var state *clusterv1.SessionState
 	var rejection error
-	err := retryWithBreaker(ctx, t.breakers, nodeID, func() error {
+	err := retryWithBreaker(ctx, t.takeoverBreakers, nodeID, func() error {
 		client, err := t.GetPeerClient(nodeID)
 		if err != nil {
 			return err
