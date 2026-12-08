@@ -262,10 +262,18 @@ commit message.
 **Việc.**
 - [ ] Commit cursor dày hơn/theo lô thời gian (vd mỗi 200 ms hoặc 100 ack) thay vì chỉ ở mốc hiện tại;
       đo số trùng t13 trước/sau.
-- [ ] Queue replicated: khi consumer reconnect cùng clientid + group, tiếp tục từ `committed` đã
-      replicate thay vì giao lại cả cửa sổ chưa settle; ghi rõ ngữ nghĩa vào docs.
-- [ ] Đưa t13/t30/tbr (hiện ở testvm `~/work/poison`, `~/work/fqtest`) vào repo dưới `tests/chaos/`
-      với ngưỡng: mất = 0, trùng ≤ N (N đặt theo số đo hiện tại rồi siết dần).
+- [x] ~~Queue replicated giao lại hết khi reconnect~~ — **12-08: KHÔNG phải bug broker, do test dựng
+      sai.** Queue `replication` trong t13/t30/tbr không có trong config → tự tạo khi publish = **classic,
+      không replicate** (GetQueueInfo: chỉ node2 có dữ liệu, node1 "queue not found"). fqtest sub không
+      `-manual` → không bao giờ ack; auto-commit chỉ áp dụng cho stream (`isAutoCommitStream`) → kết nối
+      lại thì nhận lại MỌI message chưa ack (đúng AMQP). Bằng chứng: R1/R3 `off=0`, lần trùng = toàn bộ 1..N
+      ngay sau reconnect. Prod không có queue replicated (events/writers/alarms/m đều stream per-node).
+      Bộ `tests/chaos/` (nhánh `test/chaos-harness`) khai `replication` = stream raft rf3 sync.
+      Thêm: fqtest cũ không redial kênh confirm → sau khi node publisher bị restart mọi publish fail
+      (t13 s1207 chỉ 590/1500 + 365/1500 được xác nhận) — đã sửa trong bản repo.
+- [~] Đưa t13/t30/tbr vào repo `tests/chaos/` (12-08, nhánh `test/chaos-harness`, chưa commit/chạy):
+      `rolling-upgrade.sh`, `node-restart.sh`, `upgrade-rollback.sh`, `check.py` (mất = 0 → FAIL),
+      `make chaos [CHAOS_OLD=]`. Ngưỡng trùng: đặt sau khi có số đo với queue đúng.
 - [ ] CI fork: job thủ công (workflow_dispatch) hoặc chạy đêm trên self-hosted runner testvm cho
       `tests/chaos/` — gate trước khi tag bản release.
 - [ ] MQTT persistent session: kiểm lại khi client chuyển node (takeover giữa node): inflight QoS1/2 và
