@@ -364,11 +364,32 @@ hiện cả 3 trên prod-radio là điểm chết chung lớn nhất, broker nà
 
 ---
 
-## P4. Quy mô 500K–1M thiết bị (phân tích lý thuyết 12-08, CHƯA đo)
+## P4. Quy mô 500K–1M thiết bị (phân tích lý thuyết 12-08; đo reconnect 10K 12-08)
 
 **Bối cảnh.** Ngoại suy từ bench 10K/50K testvm + đọc `cluster/etcd.go`. Kết luận: RAM broker KHÔNG nghẽn
 đầu tiên; nghẽn trước là etcd, nginx, kernel. Kiến trúc hiện tại trần ước ~100–200K thiết bị kể cả khi
 làm hết việc nhỏ/vừa; ≥500K bắt buộc đổi kiến trúc trạng thái client + tầng LB.
+
+**Đo thật 12-08 — kết nối lại hàng loạt 10K** (testvm, `~/work/sstorm.sh IMAGE CLEAN N`: 10K loa qua
+nginx TLS, `docker restart nginx` → rớt cùng lúc; đếm thời gian tới đủ 10K + revision etcd):
+
+| Bản | clean session | Đủ 10K sau | Ghi etcd/loa | ERROR broker |
+|---|---|---|---|---|
+| main 0351baf | true | 13,9 s | 4,0 | 0 |
+| main 0351baf | false | 160 s | 11,2 | ~63K |
+| #15 etcdnoop | false | 153 s | 10,9 (−3%) | ~64K |
+
+- Phiên bền (clean=false) chậm ~11× do **takeover**: loa vào node khác node cũ đang giữ phiên offline →
+  RPC `SendTakeover` sang node cũ. Dồn vài nghìn RPC cùng lúc → `context deadline exceeded` → circuit
+  breaker theo peer mở sau 5 lỗi, đóng 10 s (`cluster/circuit.go`) → MỌI takeover tới node đó fail ngay
+  (`circuit open for peer`) → CONNECT bị từ chối, loa thử lại → vòng lặp. Breaker dùng chung với
+  publish/route nên lúc đó định tuyến tin sang node đó cũng bị chặn.
+  Hướng sửa (chưa làm): takeover không tính vào breaker (hoặc breaker riêng), giới hạn takeover đồng
+  thời mỗi peer + hàng đợi thay vì fail; trả CONNACK "server busy" để loa backoff.
+- #15 chỉ bớt ~3% ghi etcd vì phiên bền vẫn ghi lại session/ownership/takeover lock; khoản lớn nằm ở
+  takeover (P2-6 ý 2/3).
+- **Prod hiện không bị**: log 48h cả 3 pod chỉ 1 lần "session taken over" → loa đang dùng clean
+  session. Giữ nguyên clean session cho firmware; nếu đổi sang phiên bền phải sửa takeover trước.
 
 **Nút thắt (theo thứ tự sẽ gặp).**
 1. **nginx — cổng nguồn tới broker, trần ~150–190K.** Mỗi conn loa = 1 conn nginx→broker; mỗi bộ
