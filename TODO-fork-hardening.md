@@ -365,9 +365,10 @@ làm hết việc nhỏ/vừa; ≥500K bắt buộc đổi kiến trúc trạng 
    (IP nginx, IP:port broker) chỉ ~28–64K cổng nguồn → 3 broker × 1 IP nginx ≈ 3 × 64K, thêm RAM không giúp.
    RAM nginx ~60 KB/conn kể cả TLS (bench 50K ≈ 3 GiB) → 1M ≈ 60 GB riêng tầng LB. `worker_connections`
    (prod 10000/worker, trần ~40K) chỉ là cấu hình.
-2. **etcd — nặng nhất.** Mỗi lần loa kết nối ghi `/sessions/<client>` (có lease) + mỗi subscription
-   `/subscriptions/<client>/<filter>`; MỌI node watch cả hai prefix → mỗi node giữ bản sao trạng thái mọi
-   client. 1M loa ≈ 3–4 triệu key, kết nối lại hàng loạt = vài triệu lượt ghi; etcd (raft + fsync) thực tế
+2. **etcd — nặng nhất.** Mỗi lần loa kết nối ghi `/sessions/<client>` (có lease) + `/subscriptions/<client>`
+   (1 key/client, mảng JSON, ghi lại mỗi SUBSCRIBE kể cả khi không đổi — xem P2-6); MỌI node watch cả hai
+   prefix → mỗi node giữ bản sao trạng thái mọi client. 1M loa ≈ 2 triệu key, kết nối lại hàng loạt =
+   2–4 triệu lượt ghi; etcd (raft + fsync) thực tế
    ~5–20K ghi/s → **sau mất điện/mất mạng diện rộng, chỉ riêng ghi etcd đã mất vài phút**, kéo chậm cả leader
    election + metadata queue (sự cố "etcd timeout 5s" phóng to). DB etcd mặc định 2–8 GB; event watch nhân
    theo số node. `pruneOrphanedSubscriptions` mỗi 5' (548b57e đã đổi sang 2 lần đọc range, có trên prod)
