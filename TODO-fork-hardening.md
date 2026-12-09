@@ -480,9 +480,12 @@ nginx TLS, `docker restart nginx` → rớt cùng lúc; đếm thời gian tới
   Không OOM/restart, client nào cũng vào lại được. Prod ~10K loa ≈ 30 s.
 - Quét định kỳ ở 100K (mỗi node/5'): owner 3,3 MB, self-heal 2,8 MB, prune 5,5 MB, sub cache 28,4 MB
   (+ dựng lại trie) → cụm ~120 MB/5'. Đã sửa (dòng trên).
-- [~] (nhánh `perf/connect-admission` c48a00715, đang đo bão 100K) Từ chối sớm khi etcd quá tải: giới hạn số CONNECT đang chờ etcd mỗi node, chờ quá ~1 s thì
-      CONNACK 0x03/0x88 ngay, không để request chờ slot tới hết 5 s. Ước tính hồi phục bão nhanh ~2×.
-      Cần firmware backoff + jitter (mục dưới) mới hiệu quả hết.
+- [ ] ~~Từ chối sớm khi etcd quá tải~~ — ĐO 12-10, KÉM HƠN, bỏ (nhánh `perf/connect-admission` c48a00715 chỉ local, không PR).
+      Ý tưởng: giới hạn 64 CONNECT đang chờ etcd mỗi node, chờ quá 1 s thì CONNACK 0x03/0x88 ngay.
+      Bão 100K `clean=true` (`~/work/estorm100k/admit.sh`): d06270680 246 s → admission HẾT 900 s mới 69,2K/100K;
+      etcd 7 → 8,6 lượt/thiết bị, chờ slot KV cộng dồn 390.815 s, client fail ~1 triệu lượt.
+      Lý do: device-bench (như firmware hiện tại) thử lại ngay khi bị từ chối → mỗi lần thử lại tốn thêm
+      accept + lượt etcd, tải không giảm mà kết nối thành công còn ít hơn. Chỉ làm lại khi firmware có backoff + jitter (mục dưới).
 
 **Xong khi.** Có số đo trần etcd (100K reconnect) + kế hoạch kiến trúc trạng thái client được duyệt.
 
