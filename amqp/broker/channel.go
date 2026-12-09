@@ -142,8 +142,15 @@ type unackedDelivery struct {
 	// at delivery, rather than parsed back out of a client-supplied identifier
 	// when the disposition arrives. queued reports whether this delivery came
 	// from a queue at all.
-	offset uint64
-	queued bool
+	offset      uint64
+	queued      bool
+	autoCommit  *atomic.Bool // consumer's flag, read late: it may be set after the first deliveries
+	deliveredAt int64        // unix nanoseconds
+}
+
+// settles reports whether the ack settles a queue record; only these count for the unacked timeout.
+func (ud *unackedDelivery) settles() bool {
+	return ud.queued && (ud.autoCommit == nil || !ud.autoCommit.Load())
 }
 
 func newChannel(c *Connection, id uint16) *Channel {
@@ -1035,6 +1042,8 @@ func (ch *Channel) sendDelivery(cons *consumer, topic string, payload []byte, pr
 			groupID:     props[message.PropertyGroupID],
 			offset:      offset,
 			queued:      queued,
+			autoCommit:  cons.autoCommitStream,
+			deliveredAt: time.Now().UnixNano(),
 		}
 		// Without prefetch nothing bounds unacked; trim deliveries whose settlement does nothing:
 		// pub/sub (not queued) and auto-commit streams. Queue deliveries are bounded by the PEL.

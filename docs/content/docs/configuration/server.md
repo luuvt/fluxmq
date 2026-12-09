@@ -85,6 +85,9 @@ auth:
   listeners (default `10s`) covers transport, TLS, SASL, and the connection open
   exchange, and is cleared once the connection is established. `"0s"` disables
   it, which lets a peer that connects and never speaks hold a connection slot.
+- AMQP 0.9.1 stuck consumers: `server.amqp091.unacked_timeout` (default `0`, off)
+  closes a channel whose queue delivery stays unacknowledged longer, with
+  `406 PRECONDITION_FAILED`, as RabbitMQ's `consumer_timeout` does.
 - WebSocket specifics: `path`, `allowed_origins`.
 - Health/observability: `health_enabled`, `health_addr`, `metrics_enabled`, `metrics_addr`.
 - OpenTelemetry identity/tuning: `otel_service_name`, `otel_service_version`, `otel_metrics_enabled`, `otel_traces_enabled`, `otel_trace_sample_rate`.

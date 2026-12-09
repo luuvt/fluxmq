@@ -83,6 +83,7 @@ var (
 	amqpUnacked          = desc("amqp_unacked", "AMQP 0.9.1 deliveries awaiting basic.ack, all channels.")
 	amqpPending          = desc("amqp_pending", "AMQP 0.9.1 deliveries held back by prefetch or channel.flow, all channels.")
 	amqpPendingBytes     = desc("amqp_pending_bytes", "Bytes held by AMQP 0.9.1 pending deliveries.")
+	amqpUnackedTimeouts  = desc("amqp_unacked_timeouts_total", "AMQP 0.9.1 channels closed for an overdue acknowledgement.")
 
 	queueOps       = desc("queue_operations_total", "Consumer group operations, by kind.", "op")
 	queuePoison    = desc("queue_poison_pending", "Entries past max delivery count waiting for dead-lettering.", "destination")
@@ -165,7 +166,7 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 		queueHead, queueTail, queueMessages, groupLag, groupCommitted, groupPending, groupConsumers,
 		scrapeErrors,
 		amqpConnections, amqpConnectionsTotal, amqpChannels, amqpConsumers, amqpMessages, amqpBytes,
-		amqpUnacked, amqpPending, amqpPendingBytes,
+		amqpUnacked, amqpPending, amqpPendingBytes, amqpUnackedTimeouts,
 		queueOps, queuePoison, queuePELHigh, queueCaptureKO,
 		clusterNodes, clusterLeader, raftLeader, raftState, raftTerm, raftCommitIndex,
 		raftAppliedIndex, raftFSMPending, raftLastContact, raftPeers,
@@ -286,6 +287,7 @@ func (c *Collector) collectAMQP(ch chan<- prometheus.Metric) {
 	gauge(ch, amqpUnacked, float64(bl.Unacked))
 	gauge(ch, amqpPending, float64(bl.Pending))
 	gauge(ch, amqpPendingBytes, float64(bl.PendingBytes))
+	counter(ch, amqpUnackedTimeouts, s.GetUnackedTimeouts())
 }
 
 func counter(ch chan<- prometheus.Metric, d *prometheus.Desc, v uint64, labels ...string) {

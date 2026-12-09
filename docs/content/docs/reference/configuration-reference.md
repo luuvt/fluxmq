@@ -119,6 +119,7 @@ server:
       key_file: "/run/secrets/fluxmq_server_key"
       ca_file: "/run/secrets/local_client_ca"
       client_auth: "require"
+    unacked_timeout: 0s # off; e.g. 30m closes a channel holding a queue delivery unacked that long
 
   health_enabled: true
   health_addr: ":8081"
@@ -155,6 +156,8 @@ These apply to listener blocks (for example `server.mqtt.tcp.v3`, `server.mqtt.w
 | `protocol`          | MQTT parser mode. For TCP, use `v3` on `server.mqtt.tcp.v3` and `v5` on `server.mqtt.tcp.v5`; for WebSocket listeners you can use `auto`, `v3`, or `v5`.                                                                                                                                                                                                                                |
 | `path`              | HTTP path for MQTT-over-WebSocket endpoint.                                                                                                                                                                                                                                                                                                                                             |
 | `allowed_origins`   | WebSocket origin allow-list. Empty list allows all origins; use explicit origins for production.                                                                                                                                                                                                                                                                                        |
+
+`server.amqp091.unacked_timeout` (`time.Duration`, `0` or `>= 1s`, default `0` = off) applies to every AMQP 0.9.1 listener. Like RabbitMQ's `consumer_timeout`, a channel holding a queue delivery unacknowledged for longer is closed with `406 PRECONDITION_FAILED`, and the consumer's messages go back to the queue for redelivery. Pub/sub deliveries and stream groups with auto-commit are not counted, since their acknowledgement settles nothing. Closed channels are counted by `fluxmq_amqp_unacked_timeouts_total`.
 
 ### Server Runtime / Telemetry Fields
 
