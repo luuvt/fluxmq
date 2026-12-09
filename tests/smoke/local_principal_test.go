@@ -221,12 +221,13 @@ func writeSmokeConfig(t *testing.T, path string, cfg smokeConfig) {
 	}
 
 	contents := fmt.Sprintf(`server:
-  tcp:
-    v3: {addr: ""}
-    v5: {addr: ""}
-  websocket:
-    v3: {addr: ""}
-    v5: {addr: ""}
+  mqtt:
+    tcp:
+      v3: {addr: ""}
+      v5: {addr: ""}
+    websocket:
+      v3: {addr: ""}
+      v5: {addr: ""}
   http:
     plain: {addr: ""}
   coap:
@@ -256,7 +257,7 @@ broker:
 storage:
   type: "badger"
   badger_dir: %q
-  sync_writes: true
+  badger_sync_writes: true
 
 cluster:
   enabled: false
