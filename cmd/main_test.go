@@ -18,6 +18,7 @@ import (
 	amqpbroker "github.com/absmach/fluxmq/amqp/broker"
 	"github.com/absmach/fluxmq/broker/localauth"
 	"github.com/absmach/fluxmq/config"
+	"github.com/absmach/fluxmq/internal/dataformat"
 	"github.com/absmach/fluxmq/message"
 	queuepkg "github.com/absmach/fluxmq/queue"
 	queueStorage "github.com/absmach/fluxmq/queue/storage"
@@ -637,4 +638,30 @@ func auditEnvelope(t *testing.T) *message.Envelope {
 	envelope := message.New("", []byte("{}"))
 	t.Cleanup(func() { message.Release(envelope) })
 	return envelope
+}
+
+func TestRunDataFormatStatusExitCodes(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	check := func(want int, why string) {
+		t.Helper()
+		if got := runDataFormatStatus(dir); got != want {
+			t.Fatalf("%s: exit %d, want %d", why, got, want)
+		}
+	}
+	check(0, "absent dir is empty")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "MANIFEST"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check(3, "unrecorded data will be migrated")
+	if err := dataformat.Write(dir, dataformat.Current); err != nil {
+		t.Fatal(err)
+	}
+	check(0, "current layout")
+	if err := dataformat.Write(dir, dataformat.Current+1); err != nil {
+		t.Fatal(err)
+	}
+	check(1, "newer layout is an error")
 }

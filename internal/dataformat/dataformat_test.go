@@ -69,3 +69,50 @@ func TestBadMarkerRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestStatus(t *testing.T) {
+	mk := func(t *testing.T, format int, data bool) string {
+		dir := filepath.Join(t.TempDir(), "data")
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if format > 0 {
+			if err := Write(dir, format); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if data {
+			if err := os.WriteFile(filepath.Join(dir, "MANIFEST"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	for _, tc := range []struct {
+		name   string
+		dir    func(t *testing.T) string
+		want   string
+		errNew bool
+	}{
+		{"absent dir", func(t *testing.T) string { return filepath.Join(t.TempDir(), "absent") }, StatusEmpty, false},
+		{"empty dir", func(t *testing.T) string { return mk(t, 0, false) }, StatusEmpty, false},
+		{"marker only", func(t *testing.T) string { return mk(t, Current, false) }, StatusEmpty, false},
+		{"current", func(t *testing.T) string { return mk(t, Current, true) }, StatusCurrent, false},
+		{"unrecorded data", func(t *testing.T) string { return mk(t, 0, true) }, StatusUpgrade, false},
+		{"older layout", func(t *testing.T) string { return mk(t, Current-1, true) }, StatusUpgrade, false},
+		{"newer layout", func(t *testing.T) string { return mk(t, Current+1, true) }, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Status(tc.dir(t))
+			if tc.errNew {
+				if !errors.Is(err, ErrNewer) {
+					t.Fatalf("want ErrNewer, got %q, %v", got, err)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("got %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}

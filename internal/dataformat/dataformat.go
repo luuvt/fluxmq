@@ -99,3 +99,40 @@ func Write(dir string, v int) error {
 	defer d.Close()
 	return d.Sync()
 }
+
+// Status values reported by Status.
+const (
+	StatusEmpty   = "empty"   // no data yet
+	StatusCurrent = "current" // data already in this binary's layout
+	StatusUpgrade = "upgrade" // data in an older or unrecorded layout that this binary will migrate
+)
+
+// Status reports what this binary would do with dir at startup, for pre-upgrade backup hooks.
+func Status(dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return StatusEmpty, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	hasData := false
+	for _, e := range entries {
+		if e.Name() != FileName && !strings.HasPrefix(e.Name(), FileName+".tmp-") {
+			hasData = true
+			break
+		}
+	}
+	v, err := Check(dir)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case !hasData:
+		return StatusEmpty, nil
+	case v == Current:
+		return StatusCurrent, nil
+	default:
+		return StatusUpgrade, nil
+	}
+}
