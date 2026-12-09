@@ -136,8 +136,8 @@ type Broker struct {
 	telemetry brokerTelemetry
 	cfg       brokerConfig
 
-	sessionLocks  keylock.Sharded
-	globalMu      sync.Mutex // protects lifecycle (Close, transferActiveSessions, expireSessions)
+	sessionLocks  keylock.Exact // per client ID; a holder may wait on a remote takeover
+	globalMu      sync.Mutex    // protects lifecycle (Close, transferActiveSessions, expireSessions)
 	wg            sync.WaitGroup
 	sessionsMap   session.Cache
 	router        Router
@@ -150,6 +150,7 @@ type Broker struct {
 	rateLimiter   broker.RateLimiter            // nil if rate limiting disabled
 	eventHook     broker.EventHook              // nil if no event hooks configured
 	overload      atomic.Pointer[OverloadGuard] // nil if no memory watermark configured
+	traces        traceRegistry                 // clients whose packets are logged
 	stopCh        chan struct{}
 	shuttingDown  atomic.Bool
 	closed        atomic.Bool

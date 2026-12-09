@@ -1,0 +1,85 @@
+server:
+  mqtt:
+    tcp:
+      v3:
+        addr: "0.0.0.0:1883"
+        protocol: "v3"
+  http:
+    plain:
+      addr: "0.0.0.0:8090"
+  amqp091:
+    plain:
+      addr: "0.0.0.0:5682"
+  health_addr: "0.0.0.0:8081"
+  health_enabled: true
+  shutdown_timeout: 30s
+
+log:
+  level: "info"
+  format: "text"
+
+storage:
+  type: "badger"
+  badger_dir: "/tmp/fluxmq/data"
+  badger_sync_writes: false
+
+queue_manager:
+  auto_commit_interval: 5s
+
+queues:
+  - name: "mqtt"
+    topics:
+      - "$queue/mqtt/#"
+    reserved: true
+  - name: "events"
+    topics:
+      - "$queue/events/#"
+    type: "stream"
+    retention:
+      max_age: 168h
+      max_length_bytes: 1073741824
+  # Replicated through Raft to all three nodes; the chaos scripts call it the
+  # raft queue. A stream, so auto-commit consumers need no per-message ack.
+  - name: "replication"
+    topics:
+      - "$queue/replication/#"
+    type: "stream"
+    retention:
+      max_age: 168h
+      max_length_bytes: 1073741824
+    replication:
+      enabled: true
+      replication_factor: 3
+      mode: "sync"
+      min_in_sync_replicas: 2
+      ack_timeout: 5s
+cluster:
+  enabled: true
+  allow_insecure: true
+  node_id: "node2"
+  etcd:
+    data_dir: "/tmp/fluxmq/etcd"
+    bind_addr: "172.27.0.12:2380"
+    client_addr: "127.0.0.1:2379"
+    initial_cluster: "node1=http://172.27.0.11:2380,node2=http://172.27.0.12:2380,node3=http://172.27.0.13:2380"
+    bootstrap: true
+    hybrid_retained_size_threshold: 1024
+  transport:
+    bind_addr: "0.0.0.0:7948"
+    peers:
+      node1: "172.27.0.11:7948"
+      node3: "172.27.0.13:7948"
+    route_batch_max_size: 256
+    route_batch_max_delay: 50ms
+    route_batch_flush_workers: 16
+    route_publish_timeout: 15s
+  raft:
+    enabled: true
+    write_policy: "forward"
+    distribution_mode: "forward"
+    bind_addr: "172.27.0.12:7100"
+    data_dir: "/tmp/fluxmq/raft"
+    peers:
+      node1: "172.27.0.11:7100"
+      node3: "172.27.0.13:7100"
+

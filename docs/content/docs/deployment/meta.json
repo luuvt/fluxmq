@@ -5,6 +5,7 @@
     "running-in-production",
     "internal-amqp-local-principals",
     "health-readiness",
+    "upgrades",
     "performance-tuning"
   ]
 }

@@ -462,3 +462,84 @@ func TestNodeBatcherMarksAmbiguousFlushOutcomes(t *testing.T) {
 		})
 	}
 }
+
+// A lone caller waiting on each result must not pay maxDelay per message.
+func TestNodeBatcherFlushWhenIdleSendsAtOnce(t *testing.T) {
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+
+	var sizes []int
+	var mu sync.Mutex
+	b := newNodeBatcher[int](
+		10, time.Second, 1, stopCh,
+		slog.New(slog.NewTextHandler(io.Discard, nil)), "test",
+		func(_ context.Context, _ string, items []int) error {
+			mu.Lock()
+			sizes = append(sizes, len(items))
+			mu.Unlock()
+			return nil
+		},
+		withFlushWhenIdle[int](true),
+	)
+
+	start := time.Now()
+	for i := range 20 {
+		require.NoError(t, b.Enqueue(context.Background(), "node-a", []int{i}))
+	}
+	require.Less(t, time.Since(start), 500*time.Millisecond, "sequential enqueues waited for maxDelay")
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, sizes, 20)
+	for _, n := range sizes {
+		require.Equal(t, 1, n)
+	}
+}
+
+// Items arriving while a batch is in flight still wait for and form a batch.
+func TestNodeBatcherFlushWhenIdleBatchesWhileInFlight(t *testing.T) {
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+
+	entered := make(chan struct{}, 1)
+	gate := make(chan struct{})
+	var sizes []int
+	var mu sync.Mutex
+	b := newNodeBatcher[int](
+		10, 200*time.Millisecond, 4, stopCh,
+		slog.New(slog.NewTextHandler(io.Discard, nil)), "test",
+		func(_ context.Context, _ string, items []int) error {
+			mu.Lock()
+			first := len(sizes) == 0
+			sizes = append(sizes, len(items))
+			mu.Unlock()
+			if first {
+				entered <- struct{}{}
+				<-gate
+			}
+			return nil
+		},
+		withFlushWhenIdle[int](true),
+	)
+
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- b.Enqueue(context.Background(), "node-a", []int{0}) }()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("first item was not sent at once")
+	}
+
+	var wg sync.WaitGroup
+	for i := 1; i <= 5; i++ {
+		wg.Go(func() { assert.NoError(t, b.Enqueue(context.Background(), "node-a", []int{i})) })
+	}
+	time.Sleep(50 * time.Millisecond) // all five queue while the first is in flight
+	close(gate)
+	require.NoError(t, <-firstDone)
+	wg.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []int{1, 5}, sizes, "items queued during a flight must form one batch")
+}

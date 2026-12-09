@@ -26,7 +26,12 @@ import (
 // queues, and returns its address.
 func startQueuedBroker(t *testing.T, cfg tcp.Config) (*broker.Broker, string) {
 	t.Helper()
-	logger := slog.New(slog.DiscardHandler)
+	return startBrokerWithLogger(t, cfg, slog.New(slog.DiscardHandler))
+}
+
+// startBrokerWithLogger is startQueuedBroker with the broker logging to logger.
+func startBrokerWithLogger(t *testing.T, cfg tcp.Config, logger *slog.Logger) (*broker.Broker, string) {
+	t.Helper()
 	b := broker.NewBroker(memory.New(), nil, broker.WithLogger(logger))
 	cfg.Address = "127.0.0.1:0"
 	cfg.Logger = logger

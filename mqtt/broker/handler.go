@@ -32,6 +32,7 @@ var (
 	ErrMaxSessionsExceeded          = errors.New("maximum sessions exceeded")
 	ErrInvalidPacketType            = errors.New("invalid packet type")
 	ErrSessionNotFound              = errors.New("session not found")
+	ErrSessionTakeoverFailed        = errors.New("session takeover failed")
 	ErrQoSNotSupported              = errors.New("QoS not supported")
 )
 

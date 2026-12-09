@@ -642,6 +642,13 @@ type ServerConfig struct {
 	HealthEnabled   bool          `yaml:"health_enabled"`
 	MetricsEnabled  bool          `yaml:"metrics_enabled"` // Now enables OTel
 
+	// MetricsPrometheus serves /metrics in the Prometheus text format on the
+	// health listener. Independent of the OTLP push settings.
+	MetricsPrometheus bool `yaml:"metrics_prometheus"`
+	// PprofAddr serves /debug/pprof on its own listener. Empty disables it;
+	// use a loopback address such as 127.0.0.1:6060.
+	PprofAddr string `yaml:"pprof_addr"`
+
 	// OpenTelemetry configuration
 	OtelServiceName     string  `yaml:"otel_service_name"`
 	OtelServiceVersion  string  `yaml:"otel_service_version"`
@@ -992,6 +999,22 @@ type ClusterConfig struct {
 
 	// Raft replication for queue data
 	Raft RaftConfig `yaml:"raft"`
+
+	// Rebalance moves MQTT clients off nodes holding well above the average.
+	Rebalance RebalanceConfig `yaml:"rebalance"`
+}
+
+// RebalanceConfig spreads MQTT connections across nodes, so a restarted node
+// does not stay empty. A node above average*(1+tolerance) sheds clients with
+// DISCONNECT 0x9C (use another server) while another node is below
+// average*(1-tolerance); the load balancer places the reconnects.
+type RebalanceConfig struct {
+	Enabled          bool          `yaml:"enabled"`
+	Interval         time.Duration `yaml:"interval"`           // load report and decision period
+	Tolerance        float64       `yaml:"tolerance"`          // allowed deviation from the average, 0..1
+	Rate             int           `yaml:"rate"`               // disconnects per second while shedding
+	MaxPerRound      int           `yaml:"max_per_round"`      // disconnects per interval at most
+	MinConnectionAge time.Duration `yaml:"min_connection_age"` // never shed younger connections
 }
 
 // RaftConfig holds Raft replication configuration for queue data.
@@ -1070,6 +1093,10 @@ type TransportConfig struct {
 	RouteBatchMaxSize      int           `yaml:"route_batch_max_size"`
 	RouteBatchMaxDelay     time.Duration `yaml:"route_batch_max_delay"`
 	RouteBatchFlushWorkers int           `yaml:"route_batch_flush_workers"`
+	// RouteBatchFlushWhenIdle sends a batch at once when none to that node is
+	// in flight, so a caller publishing one message at a time waits a round
+	// trip instead of route_batch_max_delay. Under load batches still form.
+	RouteBatchFlushWhenIdle bool `yaml:"route_batch_flush_when_idle"`
 
 	// RoutePublishTimeout is the maximum time to wait for a cross-cluster
 	// publish to complete (including retries). Zero uses the default (15s).
@@ -1314,6 +1341,13 @@ func Default() *Config {
 				ElectionTimeout:     3 * time.Second,
 				SnapshotInterval:    5 * time.Minute,
 				SnapshotThreshold:   8192,
+			},
+			Rebalance: RebalanceConfig{
+				Interval:         30 * time.Second,
+				Tolerance:        0.2,
+				Rate:             20,
+				MaxPerRound:      300,
+				MinConnectionAge: 2 * time.Minute,
 			},
 		},
 		Webhook: WebhookConfig{
@@ -2052,6 +2086,9 @@ func (c *Config) Validate() error {
 		if c.Cluster.Transport.RouteBatchFlushWorkers < 0 {
 			return fmt.Errorf("cluster.transport.route_batch_flush_workers must be >= 0")
 		}
+		if err := c.Cluster.Rebalance.validate(); err != nil {
+			return err
+		}
 
 		// One cluster identity secures broker routing, embedded-etcd peer/client,
 		// and queue-Raft traffic. Plaintext requires an explicit development opt-in.
@@ -2628,6 +2665,7 @@ func (c *Config) validateNoDuplicateBinds() error {
 		{"server.amqp091.internal.addr", c.Server.AMQP091.Internal.Addr},
 		{"server.amqp091.service.addr", c.Server.AMQP091.Service.Addr},
 		{"server.admin_api_addr", c.Server.AdminAPIAddr},
+		{"server.pprof_addr", c.Server.PprofAddr},
 	}
 
 	// The health endpoint only binds when it is enabled, so a disabled one must
@@ -2793,5 +2831,24 @@ func (c *Config) Save(filename string) error {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
 
+	return nil
+}
+
+func (r RebalanceConfig) validate() error {
+	if !r.Enabled {
+		return nil
+	}
+	switch {
+	case r.Interval < 5*time.Second:
+		return fmt.Errorf("cluster.rebalance.interval must be at least 5s")
+	case r.Tolerance <= 0 || r.Tolerance >= 1:
+		return fmt.Errorf("cluster.rebalance.tolerance must be between 0 and 1 (exclusive)")
+	case r.Rate < 1:
+		return fmt.Errorf("cluster.rebalance.rate must be >= 1")
+	case r.MaxPerRound < 1:
+		return fmt.Errorf("cluster.rebalance.max_per_round must be >= 1")
+	case r.MinConnectionAge < 0:
+		return fmt.Errorf("cluster.rebalance.min_connection_age must be >= 0")
+	}
 	return nil
 }

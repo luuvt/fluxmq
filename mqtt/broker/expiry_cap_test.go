@@ -99,9 +99,9 @@ func TestMaxExpiryIntervalLeavesSmallerValues(t *testing.T) {
 
 	zero := uint32(0)
 	disconnect(&zero)
-	// The disconnect callback runs on its own goroutine.
-	require.Eventually(t, func() bool { return b.sessionsMap.Get(clientID) == nil }, 2*time.Second, 5*time.Millisecond,
-		"zero expiry still ends the session")
+	// The disconnect callback that removes the session runs on its own goroutine.
+	require.Eventually(t, func() bool { return b.sessionsMap.Get(clientID) == nil },
+		2*time.Second, 5*time.Millisecond, "zero expiry still ends the session")
 }
 
 func TestPersistentV3ExpiryCapped(t *testing.T) {

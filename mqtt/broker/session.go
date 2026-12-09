@@ -137,7 +137,7 @@ func (b *Broker) createSession(clientID string, version byte, opts session.Optio
 			takeoverState, err = b.cluster.TakeoverSession(ctx, clientID, ownerNode, b.cluster.NodeID(), takeoverGuard)
 			if err != nil {
 				b.logError("takeover_session", err, slog.String("client_id", clientID))
-				return nil, false, fmt.Errorf("session takeover failed: %w", err)
+				return nil, false, fmt.Errorf("%w: %w", ErrSessionTakeoverFailed, err)
 			}
 
 			b.telemetry.logger.Info("session takeover completed", slog.String("client_id", clientID))
@@ -1299,6 +1299,12 @@ func (b *Broker) GetSessionStateAndClose(ctx context.Context, clientID string, i
 			go b.retireSession(context.WithoutCancel(ctx), retirement)
 		}
 	}()
+
+	// The requester may have given up while this waited for the lock; handing
+	// over now would destroy the session with nobody to receive it.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	s := b.sessionsMap.Get(clientID)
 	if s == nil {

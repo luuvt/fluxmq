@@ -644,6 +644,22 @@ func TestDuplicateBindsMatchTheListenersStartupOpens(t *testing.T) {
 		require.Error(t, cfg.validateNoDuplicateBinds())
 	})
 
+	t.Run("pprof listener conflicts", func(t *testing.T) {
+		cfg := Default()
+		cfg.Server.PprofAddr = cfg.Server.AdminAPIAddr
+
+		err := cfg.validateNoDuplicateBinds()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "server.pprof_addr")
+	})
+
+	t.Run("pprof off reserves nothing", func(t *testing.T) {
+		cfg := Default()
+		cfg.Server.PprofAddr = ""
+
+		require.NoError(t, cfg.validateNoDuplicateBinds())
+	})
+
 	for _, alias := range []string{"internal", "service"} {
 		t.Run("alias "+alias+" is checked", func(t *testing.T) {
 			cfg := Default()
@@ -954,4 +970,32 @@ queues:
 		require.NoError(t, err)
 		assert.Equal(t, QueueAckDurabilityBuffered, cfg.Queues[0].AckDurability)
 	})
+}
+
+func TestRebalanceValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		set     func(*RebalanceConfig)
+		wantErr string
+	}{
+		{name: "disabled ignores values", set: func(r *RebalanceConfig) { r.Enabled = false; r.Rate = 0 }},
+		{name: "defaults", set: func(r *RebalanceConfig) { r.Enabled = true }},
+		{name: "interval", set: func(r *RebalanceConfig) { r.Enabled = true; r.Interval = time.Second }, wantErr: "cluster.rebalance.interval"},
+		{name: "tolerance", set: func(r *RebalanceConfig) { r.Enabled = true; r.Tolerance = 1 }, wantErr: "cluster.rebalance.tolerance"},
+		{name: "rate", set: func(r *RebalanceConfig) { r.Enabled = true; r.Rate = 0 }, wantErr: "cluster.rebalance.rate"},
+		{name: "max per round", set: func(r *RebalanceConfig) { r.Enabled = true; r.MaxPerRound = 0 }, wantErr: "cluster.rebalance.max_per_round"},
+		{name: "age", set: func(r *RebalanceConfig) { r.Enabled = true; r.MinConnectionAge = -time.Second }, wantErr: "cluster.rebalance.min_connection_age"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := Default().Cluster.Rebalance
+			tc.set(&r)
+			err := r.validate()
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
 }

@@ -10,14 +10,13 @@ import (
 )
 
 func TestSlowConsumerStreak(t *testing.T) {
-	c := &connection{dataCh: make(chan sendItem, 4), slowTimeout: time.Hour}
+	c := &connection{data: newSendQueue(4, make(chan struct{}, 1)), slowTimeout: time.Hour}
 
 	fill := func(n int) {
-		for len(c.dataCh) > 0 {
-			<-c.dataCh
+		for _, ok := c.data.tryPop(); ok; _, ok = c.data.tryPop() {
 		}
 		for range n {
-			c.dataCh <- sendItem{}
+			c.data.tryPush(sendItem{})
 		}
 	}
 
@@ -48,7 +47,7 @@ func TestSlowConsumerStreak(t *testing.T) {
 	fill(4)
 	c.noteFull()
 	c.fullSince.Store(time.Now().Add(-2 * time.Hour).UnixNano())
-	c.dequeued.Add(uint64(cap(c.dataCh)))
+	c.dequeued.Add(uint64(c.data.max))
 	if c.noteFull() {
 		t.Fatal("closed a reader that drained a full queue's worth")
 	}

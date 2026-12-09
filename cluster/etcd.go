@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +31,7 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/client/v3/concurrency"
 	"go.etcd.io/etcd/server/v3/embed"
+	"google.golang.org/grpc"
 )
 
 const (
@@ -57,6 +59,7 @@ var (
 	ErrTransportNotConfigured     = errors.New("transport not configured")
 	ErrNoMessageHandlerConfigured = errors.New("no message handler configured")
 	ErrNoLocalStoreConfigured     = errors.New("no local store configured")
+	ErrClusterStopped             = errors.New("cluster stopped")
 	ErrSessionOwned               = errors.New("session is owned by another node")
 	ErrSessionOwnershipLost       = errors.New("local session ownership was lost")
 	ErrTakeoverInProgress         = errors.New("session takeover is already in progress")
@@ -94,7 +97,7 @@ type EtcdCluster struct {
 	// by leaseMu together with sessionLease.
 	sessionLease    clientv3.LeaseID
 	leaseMu         sync.Mutex
-	leaseRecoveryMu sync.Mutex
+	leaseRecoveryMu sync.RWMutex // claims share it; lease recovery takes it exclusively
 	leaseCancel     context.CancelFunc
 	leasedKeys      map[string]string
 
@@ -157,6 +160,7 @@ type EtcdCluster struct {
 	routeBatchMaxSize      int
 	routeBatchMaxDelay     time.Duration
 	routeBatchFlushWorkers int
+	routeBatchFlushIdle    bool
 	forwardBatcher         *nodeBatcher[*clusterv1.ForwardPublishRequest]
 	queueBatcher           *nodeBatcher[QueueDelivery]
 
@@ -194,6 +198,7 @@ type EtcdConfig struct {
 	RouteBatchMaxSize           int
 	RouteBatchMaxDelay          time.Duration
 	RouteBatchFlushWorkers      int
+	RouteBatchFlushWhenIdle     bool
 
 	// Transport TLS configuration
 	TransportTLS *TransportTLSConfig
@@ -303,6 +308,7 @@ func NewEtcdCluster(cfg *EtcdConfig, localStore storage.Store, logger *slog.Logg
 		Endpoints:   []string{clientURL.String()},
 		DialTimeout: 5 * time.Second,
 		TLS:         clientTLSConfig,
+		DialOptions: []grpc.DialOption{grpc.WithChainUnaryInterceptor(kvLimitInterceptor(etcdMaxInflightKV))},
 	})
 	if err != nil {
 		e.Close()
@@ -356,6 +362,7 @@ func NewEtcdCluster(cfg *EtcdConfig, localStore storage.Store, logger *slog.Logg
 	if c.routeBatchMaxDelay <= 0 {
 		c.routeBatchMaxDelay = defaultRouteBatchMaxDelay
 	}
+	c.routeBatchFlushIdle = cfg.RouteBatchFlushWhenIdle
 	c.routeBatchFlushWorkers = cfg.RouteBatchFlushWorkers
 	if c.routeBatchFlushWorkers <= 0 {
 		c.routeBatchFlushWorkers = defaultRouteBatchFlushWorkers
@@ -390,6 +397,7 @@ func NewEtcdCluster(cfg *EtcdConfig, localStore storage.Store, logger *slog.Logg
 				return c.transport.SendRouteQueueBatch(ctx, nodeID, items)
 			},
 			withItemRelease(func(delivery QueueDelivery) { message.Release(delivery.Message) }),
+			withFlushWhenIdle[QueueDelivery](c.routeBatchFlushIdle),
 		)
 	}
 
@@ -698,6 +706,10 @@ func (c *EtcdCluster) NodeID() string {
 type nodeMetadata struct {
 	Version   string    `json:"version"`
 	StartedAt time.Time `json:"started_at"`
+	// Conns and LoadAt are the MQTT connection count last reported by the
+	// rebalancer and when; LoadAt is zero on a node that does not report.
+	Conns  int       `json:"conns,omitempty"`
+	LoadAt time.Time `json:"load_at,omitzero"`
 }
 
 // registerNodeMetadata publishes this node's build version and start time.
@@ -713,6 +725,44 @@ func (c *EtcdCluster) registerNodeMetadata(ctx context.Context) error {
 	}
 
 	return c.putWithSessionLease(ctx, nodesPrefix+c.nodeID, string(value))
+}
+
+// PublishLoad republishes this node's metadata with its MQTT connection count.
+func (c *EtcdCluster) PublishLoad(ctx context.Context, conns int) error {
+	select {
+	case <-c.stopCh:
+		return ErrClusterStopped
+	default:
+	}
+	value, err := json.Marshal(nodeMetadata{
+		Version:   fluxmq.Version,
+		StartedAt: c.startedAt,
+		Conns:     conns,
+		LoadAt:    time.Now(),
+	})
+	if err != nil {
+		return err
+	}
+	return c.putWithSessionLease(ctx, nodesPrefix+c.nodeID, string(value))
+}
+
+// NodeLoads returns every etcd member with the load it last reported, read
+// from the metadata cache without an etcd round-trip.
+func (c *EtcdCluster) NodeLoads() []NodeLoad {
+	members := c.etcd.Server.Cluster().Members()
+	out := make([]NodeLoad, 0, len(members))
+	for _, m := range members {
+		healthy := m.Name == c.nodeID
+		if !healthy && c.transport != nil {
+			healthy = c.transport.HasPeerConnection(m.Name)
+		}
+		nl := NodeLoad{ID: m.Name, Healthy: healthy}
+		if md, ok := c.peerMetadata(m.Name); ok {
+			nl.Conns, nl.ReportedAt = md.Conns, md.LoadAt
+		}
+		out = append(out, nl)
+	}
+	return out
 }
 
 // retryNodeMetadataRegistration keeps publishing this node's metadata until it
@@ -920,6 +970,15 @@ func (c *EtcdCluster) Nodes() []NodeInfo {
 	}
 
 	return nodes
+}
+
+// EtcdLeaderKnown reports whether the embedded etcd member sees a leader. It
+// reads local raft state only, so it never blocks on the network.
+func (c *EtcdCluster) EtcdLeaderKnown() bool {
+	if c.etcd == nil || c.etcd.Server == nil {
+		return false
+	}
+	return c.etcd.Server.Leader() != 0
 }
 
 // IsLeader checks if this node is the cluster leader.
@@ -1361,7 +1420,8 @@ func (c *EtcdCluster) AcquireSession(ctx context.Context, clientID, nodeID strin
 	ownerKey := sessionOwnerKey(clientID)
 	takeoverKey := sessionTakeoverKey(clientID)
 
-	for attempt := 0; attempt < 2; attempt++ {
+	// Up to one lease recovery and one stale takeover lock cleared.
+	for attempt := 0; attempt < 3; attempt++ {
 		resp, leaseID, tracked, err := c.tryInitialSessionClaim(ctx, clientID, nodeID, ownerKey, takeoverKey)
 		if isLeaseNotFoundErr(err) {
 			if recoverErr := c.recoverSessionLease(ctx, leaseID); recoverErr != nil {
@@ -1377,7 +1437,10 @@ func (c *EtcdCluster) AcquireSession(ctx context.Context, clientID, nodeID strin
 		}
 
 		owner := txnRangeValue(resp, 0)
-		if txnRangeValue(resp, 1) != "" {
+		if held := txnRangeValue(resp, 1); held != "" {
+			if c.clearStaleTakeoverLock(ctx, clientID, takeoverKey, held) {
+				continue
+			}
 			return ErrTakeoverInProgress
 		}
 		if tracked {
@@ -1406,7 +1469,10 @@ func (c *EtcdCluster) AcquireSession(ctx context.Context, clientID, nodeID strin
 		if resp.Succeeded {
 			return nil
 		}
-		if txnRangeValue(resp, 1) != "" {
+		if held := txnRangeValue(resp, 1); held != "" {
+			if c.clearStaleTakeoverLock(ctx, clientID, takeoverKey, held) {
+				continue
+			}
 			return ErrTakeoverInProgress
 		}
 		return &SessionOwnedError{ClientID: clientID, Owner: txnRangeValue(resp, 0)}
@@ -1418,8 +1484,8 @@ func (c *EtcdCluster) tryInitialSessionClaim(
 	ctx context.Context,
 	clientID, nodeID, ownerKey, takeoverKey string,
 ) (*clientv3.TxnResponse, clientv3.LeaseID, bool, error) {
-	c.leaseRecoveryMu.Lock()
-	defer c.leaseRecoveryMu.Unlock()
+	c.leaseRecoveryMu.RLock()
+	defer c.leaseRecoveryMu.RUnlock()
 
 	leaseID := c.currentSessionLease()
 	_, tracked := c.getLeasedKey(ownerKey)
@@ -1445,8 +1511,8 @@ func (c *EtcdCluster) tryRenewSessionClaim(
 	ctx context.Context,
 	clientID, nodeID, ownerKey, takeoverKey string,
 ) (*clientv3.TxnResponse, clientv3.LeaseID, error) {
-	c.leaseRecoveryMu.Lock()
-	defer c.leaseRecoveryMu.Unlock()
+	c.leaseRecoveryMu.RLock()
+	defer c.leaseRecoveryMu.RUnlock()
 
 	leaseID := c.currentSessionLease()
 	resp, err := c.client.Txn(ctx).
@@ -1606,6 +1672,10 @@ func (c *EtcdCluster) AddSubscription(ctx context.Context, clientID, filter stri
 		replaced := false
 		for i, s := range subs {
 			if s.Filter == filter {
+				if sameSubscription(s, newSub) {
+					// A device re-subscribing on reconnect writes nothing.
+					return nil
+				}
 				subs[i] = newSub
 				replaced = true
 				break
@@ -1638,6 +1708,11 @@ func (c *EtcdCluster) AddSubscription(ctx context.Context, clientID, filter stri
 			return nil
 		}
 	}
+}
+
+func sameSubscription(a, b storage.Subscription) bool {
+	return a.ClientID == b.ClientID && a.Filter == b.Filter && a.QoS == b.QoS && a.Options == b.Options &&
+		a.SubscriptionID == nil && b.SubscriptionID == nil
 }
 
 // RemoveSubscription removes a subscription from the cluster store.
@@ -2011,6 +2086,7 @@ func (c *EtcdCluster) SetForwardPublishHandler(handler ForwardPublishHandler) {
 			func(ctx context.Context, nodeID string, items []*clusterv1.ForwardPublishRequest) error {
 				return c.transport.SendForwardPublishBatch(ctx, nodeID, items)
 			},
+			withFlushWhenIdle[*clusterv1.ForwardPublishRequest](c.routeBatchFlushIdle),
 		)
 	}
 }
@@ -2163,6 +2239,14 @@ func (c *EtcdCluster) TakeoverSession(ctx context.Context, clientID, fromNode, t
 	lockKey := sessionTakeoverKey(clientID)
 	token := fmt.Sprintf("%s:%d", toNode, time.Now().UnixNano())
 	if err := c.acquireTakeoverLock(ctx, clientID, fromNode, lockKey, token); err != nil {
+		var owned *SessionOwnedError
+		if !errors.Is(err, ErrTakeoverInProgress) && !errors.As(err, &owned) {
+			// A failed call may still have written the lock; it is on this
+			// node's lease, so left alone it would block the client for good.
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			c.releaseTakeoverLock(cleanupCtx, lockKey, token)
+			cancel()
+		}
 		return nil, err
 	}
 	lockHeld := true
@@ -2191,8 +2275,8 @@ func (c *EtcdCluster) TakeoverSession(ctx context.Context, clientID, fromNode, t
 }
 
 func (c *EtcdCluster) acquireTakeoverLock(ctx context.Context, clientID, fromNode, lockKey, token string) error {
-	c.leaseRecoveryMu.Lock()
-	defer c.leaseRecoveryMu.Unlock()
+	c.leaseRecoveryMu.RLock()
+	defer c.leaseRecoveryMu.RUnlock()
 
 	ownerKey := sessionOwnerKey(clientID)
 	resp, err := c.client.Txn(ctx).
@@ -2209,15 +2293,67 @@ func (c *EtcdCluster) acquireTakeoverLock(ctx context.Context, clientID, fromNod
 	if resp.Succeeded {
 		return nil
 	}
-	if txnRangeValue(resp, 1) != "" {
+	if held := txnRangeValue(resp, 1); held != "" {
+		if txnRangeValue(resp, 0) == fromNode && takeoverLockStale(held, time.Now()) {
+			replaced, err := c.client.Txn(ctx).
+				If(
+					clientv3.Compare(clientv3.Value(ownerKey), "=", fromNode),
+					clientv3.Compare(clientv3.Value(lockKey), "=", held),
+				).
+				Then(clientv3.OpPut(lockKey, token, clientv3.WithLease(c.currentSessionLease()))).
+				Commit()
+			if err != nil {
+				return err
+			}
+			if replaced.Succeeded {
+				c.logger.Warn("replaced stale session takeover lock",
+					slog.String("client_id", clientID), slog.String("stale_token", held))
+				return nil
+			}
+		}
 		return ErrTakeoverInProgress
 	}
 	return &SessionOwnedError{ClientID: clientID, Owner: txnRangeValue(resp, 0)}
 }
 
+// clearStaleTakeoverLock deletes the lock if it still holds value and is stale.
+func (c *EtcdCluster) clearStaleTakeoverLock(ctx context.Context, clientID, lockKey, value string) bool {
+	if !takeoverLockStale(value, time.Now()) {
+		return false
+	}
+	resp, err := c.client.Txn(ctx).
+		If(clientv3.Compare(clientv3.Value(lockKey), "=", value)).
+		Then(clientv3.OpDelete(lockKey)).
+		Commit()
+	if err != nil || !resp.Succeeded {
+		return false
+	}
+	c.logger.Warn("cleared stale session takeover lock",
+		slog.String("client_id", clientID), slog.String("stale_token", value))
+	return true
+}
+
+// takeoverLockStaleAfter is far beyond any takeover's own deadline, so only a
+// lock its holder failed to release counts as stale.
+const takeoverLockStaleAfter = time.Minute
+
+// takeoverLockStale reports whether a "node:unixnano" lock token is older
+// than takeoverLockStaleAfter. An unreadable token is never stale.
+func takeoverLockStale(token string, now time.Time) bool {
+	i := strings.LastIndexByte(token, ':')
+	if i < 0 {
+		return false
+	}
+	nanos, err := strconv.ParseInt(token[i+1:], 10, 64)
+	if err != nil {
+		return false
+	}
+	return now.Sub(time.Unix(0, nanos)) > takeoverLockStaleAfter
+}
+
 func (c *EtcdCluster) finalizeTakeover(ctx context.Context, clientID, fromNode, toNode, lockKey, token string) error {
-	c.leaseRecoveryMu.Lock()
-	defer c.leaseRecoveryMu.Unlock()
+	c.leaseRecoveryMu.RLock()
+	defer c.leaseRecoveryMu.RUnlock()
 
 	ownerKey := sessionOwnerKey(clientID)
 	leaseID := c.currentSessionLease()

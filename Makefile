@@ -185,6 +185,19 @@ smoke-local-auth: build
 	FLUXMQ_SMOKE_BINARY=$(CURDIR)/$(BUILD_DIR)/$(BINARY) \
 		$(GO) test -tags=smoke -count=1 -v -timeout 3m ./tests/smoke
 
+# Chaos tests on a three-node Docker cluster (tests/chaos/README.md).
+# CHAOS_IMAGE is the build under test; CHAOS_OLD the release it upgrades from.
+CHAOS_IMAGE ?= fluxmq-broker:chaos
+CHAOS_CYCLES ?= 5
+.PHONY: chaos
+chaos:
+	docker build -f deployments/docker/Dockerfile --build-arg VERSION=$(VERSION) -t $(CHAOS_IMAGE) .
+	tests/chaos/node-restart.sh $(CHAOS_IMAGE) $(CHAOS_CYCLES)
+	@if [ -n "$(CHAOS_OLD)" ]; then \
+		tests/chaos/rolling-upgrade.sh $(CHAOS_OLD) $(CHAOS_IMAGE) && \
+		tests/chaos/upgrade-rollback.sh $(CHAOS_OLD) $(CHAOS_IMAGE); \
+	else echo "CHAOS_OLD not set: skipping rolling-upgrade and upgrade-rollback"; fi
+
 # Run full tests (including stress)
 .PHONY: test-full
 test-full:

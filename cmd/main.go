@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	nethttp "net/http"
 	"os"
 	"os/signal"
 	"sort"
@@ -30,6 +31,7 @@ import (
 	"github.com/absmach/fluxmq/broker/webhook"
 	"github.com/absmach/fluxmq/cluster"
 	"github.com/absmach/fluxmq/config"
+	"github.com/absmach/fluxmq/internal/dataformat"
 	"github.com/absmach/fluxmq/internal/httpclient"
 	"github.com/absmach/fluxmq/internal/wiring"
 	logStorage "github.com/absmach/fluxmq/logstorage"
@@ -50,6 +52,7 @@ import (
 	"github.com/absmach/fluxmq/server/health"
 	"github.com/absmach/fluxmq/server/http"
 	"github.com/absmach/fluxmq/server/memguard"
+	prommetrics "github.com/absmach/fluxmq/server/metrics"
 	"github.com/absmach/fluxmq/server/otel"
 	"github.com/absmach/fluxmq/server/tcp"
 	"github.com/absmach/fluxmq/server/websocket"
@@ -528,6 +531,13 @@ func main() {
 		"cluster_enabled", cfg.Cluster.Enabled,
 		"log_level", cfg.Log.Level)
 
+	// Refuse data written by a newer layout before anything opens it.
+	dataLayout, err := dataformat.Check(cfg.Storage.BadgerDir)
+	if err != nil {
+		slog.Error("Refusing to open the data directory", "dir", cfg.Storage.BadgerDir, "error", err)
+		os.Exit(1)
+	}
+
 	var (
 		store            storage.Store
 		closeBrokerStore func() error
@@ -564,6 +574,8 @@ func main() {
 		qm            *queue.Manager
 		queueLogStore *logStorage.Adapter
 		stopCluster   func() error
+		raftStats     prommetrics.RaftStatser // nil unless queue raft runs
+		raftLeaders   health.RaftLeaders      // nil unless queue raft runs
 	)
 	if cfg.Cluster.Enabled {
 		// Build transport TLS config if enabled
@@ -590,6 +602,7 @@ func main() {
 			RouteBatchMaxSize:           cfg.Cluster.Transport.RouteBatchMaxSize,
 			RouteBatchMaxDelay:          cfg.Cluster.Transport.RouteBatchMaxDelay,
 			RouteBatchFlushWorkers:      cfg.Cluster.Transport.RouteBatchFlushWorkers,
+			RouteBatchFlushWhenIdle:     cfg.Cluster.Transport.RouteBatchFlushWhenIdle,
 			TransportTLS:                clusterTLS,
 		}
 
@@ -917,6 +930,15 @@ func main() {
 			}
 		}
 
+		// The queue log migrated any older layout while opening.
+		if dataLayout != dataformat.Current {
+			if err := dataformat.Write(cfg.Storage.BadgerDir, dataformat.Current); err != nil {
+				slog.Error("Failed to record the data layout", "dir", cfg.Storage.BadgerDir, "error", err)
+				os.Exit(1)
+			}
+			slog.Info("Recorded data layout", "dir", cfg.Storage.BadgerDir, "from", dataLayout, "to", dataformat.Current)
+		}
+
 		// The store is released by the deferred teardown registered before
 		// b.Close, so that it runs after the broker has stopped the queue
 		// manager. Registering it here would run it first: defers are LIFO, and
@@ -1063,8 +1085,17 @@ func main() {
 
 			if raftCoordinator != nil {
 				qm.SetRaftCoordinator(raftCoordinator)
+				raftStats, _ = raftCoordinator.(prommetrics.RaftStatser)
+				if gl, ok := raftCoordinator.(interface{ GroupLeaders() map[string]string }); ok {
+					raftLeaders = gl.GroupLeaders
+				}
 			} else if defaultRaftManager != nil {
 				qm.SetRaftManager(defaultRaftManager)
+				if defaultRaftManager.IsEnabled() {
+					raftLeaders = func() map[string]string {
+						return map[string]string{"default": defaultRaftManager.LeaderID()}
+					}
+				}
 			}
 
 			groupIDs := make([]string, 0, len(groupRuntimes))
@@ -1467,12 +1498,37 @@ func main() {
 		}
 	}
 
+	if cfg.Server.PprofAddr != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := prommetrics.ServePprof(ctx, cfg.Server.PprofAddr, logger); err != nil {
+				slog.Error("pprof listener failed", "error", err)
+			}
+		}()
+	}
+
+	if cfg.Server.MetricsPrometheus && !cfg.Server.HealthEnabled {
+		slog.Warn("server.metrics_prometheus has no effect: /metrics is served on the health listener, which is disabled")
+	}
 	if cfg.Server.HealthEnabled {
 		healthCfg := health.Config{
 			Address:         cfg.Server.HealthAddr,
 			ShutdownTimeout: cfg.Server.ShutdownTimeout,
 		}
-		healthServer := health.New(healthCfg, b, cl, store, logger)
+		if cfg.Server.MetricsPrometheus {
+			collector := prommetrics.NewCollector(b, nil, nil, logger).WithAMQP(amqp091Broker)
+			if qm != nil {
+				collector = prommetrics.NewCollector(b, qm.QueueStore(), qm.GroupStore(), logger).
+					WithAMQP(amqp091Broker).WithConsumerMetrics(qm)
+			}
+			collector.WithCluster(cl, raftStats)
+			healthCfg.Handlers = map[string]nethttp.Handler{
+				"/metrics": prommetrics.Handler(collector),
+			}
+			slog.Info("Prometheus metrics enabled", "address", cfg.Server.HealthAddr, "path", "/metrics")
+		}
+		healthServer := health.New(healthCfg, b, cl, store, logger).WithRaft(raftLeaders)
 
 		wg.Add(1)
 		go func() {
@@ -1482,6 +1538,23 @@ func main() {
 				serverErr <- err
 			}
 		}()
+	}
+
+	if cfg.Cluster.Enabled && cfg.Cluster.Rebalance.Enabled {
+		if lr, ok := cl.(broker.LoadReporter); ok {
+			rb := cfg.Cluster.Rebalance
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				b.RunRebalancer(ctx, lr, broker.RebalanceConfig{
+					Interval: rb.Interval, Tolerance: rb.Tolerance, Rate: rb.Rate,
+					MaxPerRound: rb.MaxPerRound, MinConnectionAge: rb.MinConnectionAge,
+				})
+			}()
+			slog.Info("MQTT connection rebalancer enabled", "interval", rb.Interval, "tolerance", rb.Tolerance, "rate", rb.Rate)
+		} else {
+			slog.Warn("cluster.rebalance has no effect: the cluster does not report node load")
+		}
 	}
 
 	// Initialize config reload manager.

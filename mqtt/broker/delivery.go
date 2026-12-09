@@ -186,6 +186,7 @@ func (b *Broker) deliverQoS(ctx context.Context, s *session.Session, msg *messag
 		}
 		// Genuine quota exhaustion: defer into the pending queue.
 		if s.TryEnqueuePending(msg, nil) {
+			b.telemetry.stats.IncrementPendingDeferred()
 			// An acknowledgement may have freed the quota and found the queue
 			// empty between the failed acquire and the enqueue; nothing would
 			// then pull this message through.
@@ -197,6 +198,7 @@ func (b *Broker) deliverQoS(ctx context.Context, s *session.Session, msg *messag
 		if s.SendBackpressure() {
 			return b.shedSlowSubscriber(s, msg, gen)
 		}
+		b.telemetry.stats.IncrementQoSDropped()
 		message.Release(msg)
 		return 0, nil
 	}
@@ -208,9 +210,11 @@ func (b *Broker) deliverQoS(ctx context.Context, s *session.Session, msg *messag
 		s.ReleaseSendQuota(packetID, gen)
 		if s.TryEnqueuePending(msg, nil) {
 			// Deferred delivery; packet ID assigned at drain time.
+			b.telemetry.stats.IncrementPendingDeferred()
 			return 0, nil
 		}
 		// Both inflight and pending queue are full — drop with error.
+		b.telemetry.stats.IncrementQoSDropped()
 		message.Release(msg)
 		return 0, err
 	}
@@ -295,6 +299,7 @@ func onReadLoop(ctx context.Context) bool {
 // messages to the offline queue, and this one follows them, so a persistent
 // session loses nothing.
 func (b *Broker) shedSlowSubscriber(s *session.Session, msg *message.Envelope, gen uint64) (uint16, error) {
+	b.telemetry.stats.IncrementBackpressureDisconnects()
 	b.telemetry.logger.Warn("disconnecting subscriber that is not keeping up",
 		slog.String("client_id", s.ID))
 	// No DISCONNECT: a client this far behind is not reading, and a write to

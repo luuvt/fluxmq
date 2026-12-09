@@ -427,6 +427,56 @@ paths:
         "405":
           description: Method not allowed
 
+  /livez:
+    get:
+      operationId: healthLivez
+      summary: Liveness probe (livez)
+      description: |
+        Same answer as `/health` on the health server: the process is alive.
+        Checks no dependency. Use as the k8s `livenessProbe`.
+      tags: [Health]
+      servers:
+        - url: http://localhost:8888
+          description: Health Server
+      responses:
+        "200":
+          description: Process is alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "405":
+          description: Method not allowed
+
+  /readyz:
+    get:
+      operationId: healthReadyz
+      summary: Readiness probe (readyz)
+      description: |
+        `/ready` plus etcd and queue raft leader checks. Local faults always
+        return 503. Missing etcd or raft leaders return 503 only until the node
+        has seen them once since it started; afterwards they report degraded
+        with 200. Use as the k8s `readinessProbe`.
+      tags: [Health]
+      servers:
+        - url: http://localhost:8888
+          description: Health Server
+      responses:
+        "200":
+          description: Node is ready (nominal or degraded)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadyResponse"
+        "503":
+          description: Node is not ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadyResponse"
+        "405":
+          description: Method not allowed
+
   /cluster/status:
     get:
       operationId: healthClusterStatus

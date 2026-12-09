@@ -137,6 +137,8 @@ server:
   shutdown_timeout: "30s"
   memory_high_watermark: 0       # fraction of GOMEMLIMIT; above it new MQTT CONNECTs are refused (0 = off)
   memory_low_watermark: 0        # refusals stop below this fraction (0 = high - 0.1)
+  metrics_prometheus: false      # serve Prometheus /metrics on health_addr
+  pprof_addr: ""                 # /debug/pprof listener, e.g. 127.0.0.1:6060 (empty = off)
 ```
 
 ### Listener Fields
@@ -171,6 +173,8 @@ These apply to listener blocks (for example `server.mqtt.tcp.v3`, `server.mqtt.w
 | `shutdown_timeout`       | `30s`            | Graceful server shutdown timeout.                                 |
 | `memory_high_watermark`  | `0`              | Fraction of `GOMEMLIMIT` above which new MQTT CONNECTs get CONNACK server unavailable (v3) / server busy (v5). Connected clients are untouched. `0` disables; also off when `GOMEMLIMIT` is unset. |
 | `memory_low_watermark`   | `0`              | Fraction below which connections are accepted again. `0` = high − 0.1. |
+| `metrics_prometheus`     | `false`          | Serve `/metrics` (Prometheus text format) on `health_addr`: MQTT counters, sessions, drops and overflows (QoS 0 and QoS 1/2 drops, pending-queue deferrals, offline queue evictions, slow-consumer disconnects), memory watermark state; cluster membership and per raft group state, term, commit/applied index and FSM backlog; AMQP 0.9.1 connections, channels, consumers, unacked and pending deliveries; per-queue head/tail/messages, per-group lag/committed/pending/consumers and consumer-group operation counters (claim, steal, ack, nack, reject, dead-letter); plus Go runtime and process metrics. Read at scrape time; independent of OTLP. |
+| `pprof_addr`             | `""`             | Address of a separate `/debug/pprof` listener. Empty disables it. Use a loopback address and `kubectl port-forward`. |
 
 ### TLS / DTLS Settings
 
@@ -431,7 +435,7 @@ storage:
 | Field                  | Default            | Description                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ---------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `type`                 | `badger`           | Storage backend: `memory` or `badger`.                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `badger_dir`           | `/tmp/fluxmq/data` | Data directory for Badger backend (required when `type=badger`).                                                                                                                                                                                                                                                                                                                                                                          |
+| `badger_dir`           | `/tmp/fluxmq/data` | Data directory for Badger backend (required when `type=badger`). Also holds the queue log and the `FORMAT` layout marker ([Upgrades & Data Format](/deployment/upgrades)).                                                                                                                                                                                                                                                                                                                                                                          |
 | `badger_sync_writes`   | `false`            | If `true`, fsync every write to the Badger key-value store holding retained messages and sessions. It does not reach the queue append-only log.                                                                                                                                                                                                                                                                                           |
 | `recover_on_startup`   | `false`            | Run segment recovery before loading queues: truncate each corrupted segment at its last valid batch, sync, and rebuild indexes. See the note below on startup behaviour when this is `false`.                                                                                                                                                                                                                                             |
 | `queue_ack_durability` | `buffered`         | Default acknowledgement policy for durable queues: `buffered` acknowledges from the page cache, `fsync` syncs the append first. Individual queues override it with `queues[].ack_durability`. Ephemeral queues never sync, and replicated queues must use an effective `buffered` policy until Raft apply carries the per-append fsync barrier. Startup fails if anything asks for `fsync` and the queue log cannot sync a single append. |
@@ -476,6 +480,7 @@ cluster:
     route_batch_max_size: 256
     route_batch_max_delay: "5ms"
     route_batch_flush_workers: 4
+    route_batch_flush_when_idle: false
     route_publish_timeout: "15s"
     tls_enabled: false
     tls_cert_file: ""
@@ -538,6 +543,7 @@ cluster:
 | `route_batch_max_size`      | `256`          | Flush batch after this many queued messages (`>= 0`).         |
 | `route_batch_max_delay`     | `5ms`          | Flush partial batch after this delay (`>= 0`).                |
 | `route_batch_flush_workers` | `4`            | Concurrent flush workers per remote node (`>= 0`).            |
+| `route_batch_flush_when_idle` | `false`      | Send at once when no batch to that node is in flight; see below. |
 | `route_publish_timeout`     | `15s`          | Max time for cross-node publish operation (`0` uses default). |
 | `tls_enabled`               | `false`        | Enables mTLS/TLS for transport gRPC channel.                  |
 | `tls_cert_file`             | `""`           | Required when `tls_enabled=true`.                             |
@@ -591,7 +597,16 @@ The gRPC transport batches outbound messages per remote node before flushing the
 | `route_batch_max_size`      | `256`   | Maximum number of messages collected before flush. |
 | `route_batch_max_delay`     | `5ms`   | Maximum wait before flushing partial batch.        |
 | `route_batch_flush_workers` | `4`     | Concurrent flush goroutines per remote node.       |
+| `route_batch_flush_when_idle` | `false` | Skip the delay while no batch to the node is in flight. |
 | `route_publish_timeout`     | `15s`   | Maximum time for cross-cluster publish completion. |
+
+A client that publishes one message at a time and waits for its confirm or
+PUBACK never fills a batch, so with `route_batch_flush_when_idle: false` each
+message to a subscriber on another node waits the full `route_batch_max_delay`:
+at `50ms` that caps such a client near 20 messages per second. With `true`,
+a batch leaves as soon as nothing to that node is in flight, so the wait is
+one round trip, and messages that arrive while a batch is being sent still
+form the next one.
 
 ### Raft Behavior (What The Knobs Mean)
 
@@ -610,6 +625,34 @@ Implementation notes:
 
 - FluxMQ supports multiple Raft replication groups; queues choose group via `queues[].replication.group`.
 - Group membership comes from peer configuration. `replication_factor` and `min_in_sync_replicas` are validated and used by policy logic, but do not replace Raft quorum mechanics.
+
+### `cluster.rebalance`
+
+Spreads MQTT connections across nodes. After a rolling restart the last node
+to come back holds no clients, because clients only move when they reconnect.
+With rebalancing on, each node reports its connected MQTT clients in its etcd
+node metadata every `interval`. A node above `average × (1 + tolerance)` then
+sends some clients `DISCONNECT` with reason `0x9C` (use another server),
+while another node sits below `average × (1 − tolerance)`. The load balancer
+in front of the cluster, for example `least_conn`, places the reconnects.
+
+| Field                | Default | Notes                                                           |
+| -------------------- | ------- | --------------------------------------------------------------- |
+| `enabled`            | `false` | Off unless set.                                                 |
+| `interval`           | `30s`   | Load report and decision period (`>= 5s`).                      |
+| `tolerance`          | `0.2`   | Allowed deviation from the average, between 0 and 1.            |
+| `rate`               | `20`    | Disconnects per second while shedding.                          |
+| `max_per_round`      | `300`   | Disconnects per interval at most, also capped at `rate × interval`. |
+| `min_connection_age` | `2m`    | Connections younger than this are never moved.                  |
+
+The node acts only on a complete view: every member must be healthy and must
+have reported within the last 3 intervals. Peer reports can be up to an
+interval old, so a node sheds only when two consecutive rounds see the
+imbalance; that keeps a burst of connects from looking like one. After a shed
+it waits for two more rounds of fresh reports. Each shed goes at most down to
+the average. A moved client is disconnected cleanly, so its Will is not published.
+MQTT 3.1.1 clients see a plain close. Moves are counted in
+`fluxmq_mqtt_rebalance_disconnects_total`.
 
 ## Blocking Hooks
 
