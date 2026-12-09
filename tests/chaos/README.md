@@ -3,7 +3,7 @@
 Scripts that run a three-node cluster in Docker, restart or replace nodes
 while publishers and stream consumers run, and check that no confirmed
 message is lost. They need Docker with Compose, Go, `curl` and `python3`,
-and take 10–25 minutes each, so they are run by hand, not in CI.
+and take 10–25 minutes each, so they run nightly in their own workflow (below), not in CI.
 
 | Script                                   | What it does                                                                                     | Fails when                                                                 |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
@@ -42,3 +42,18 @@ tests/chaos/rolling-upgrade.sh fluxmq-broker:old fluxmq-broker:new
 
 `fqtest/` is the publisher/consumer they use; the scripts build it into
 `.bin/`. Output goes to `out/<script>/`.
+
+## On GitHub
+
+`.github/workflows/chaos.yml` runs `node-restart.sh` and `rolling-upgrade.sh`
+on a GitHub-hosted runner every night on `main`, on pull requests that touch
+these tests, and by hand (`gh workflow run chaos.yml -f old_ref=<commit>`).
+The upgrade starts from `old_ref`, else the repository variable
+`CHAOS_OLD_REF` (set it to the release in production), else `d3ec6e4`.
+Logs and consumer output are kept as a run artifact for 14 days.
+
+Before tagging a release, check the commit passed:
+
+```sh
+gh run list --workflow chaos.yml --commit <sha>
+```
