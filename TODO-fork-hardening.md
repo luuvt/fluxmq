@@ -245,7 +245,7 @@ testvm: RAM broker phẳng, consumer bị chặn/đóng đúng cấu hình, các
       (reader chờ read + sendLoop) → gộp goroutine/keepalive là đòn bẩy lớn nhất. CPU idle ≈ 0,75 core/100K
       (PINGREQ ~1,7K/s + timer deadline). Ngoại suy 1 node: 500K ≈ 15–20 GB RSS, ~4 core idle.
       Cụm (etcd) đắt hơn: trước đây ~51 KB heap/conn qua nginx 3 node.
-- [ ] Đo trước, sửa sau: bench 10K/20K conn idle trên testvm (CPU `host`), `pprof heap` + `inuse_space`
+- [x] (xong bằng bench 100K 12-09 ở trên) Đo trước, sửa sau: bench 10K/20K conn idle trên testvm (CPU `host`), `pprof heap` + `inuse_space`
       theo hàm, chia: bộ đệm đọc/ghi, goroutine stack, session struct, subscription trie, queue state.
       Ghi bảng kết quả vào mục này.
 - [x] 12-08 PR #13 (xếp trên #11): bộ đệm ghi từ pool (80ea65e78) + hàng đợi gửi lớn dần (610dc7ed2).
@@ -458,7 +458,7 @@ nginx TLS, `docker restart nginx` → rớt cùng lúc; đếm thời gian tới
 - [ ] (nhỏ) sysctl: `nf_conntrack_max`, fd, `tcp_mem`; ghi vào manifest/hướng dẫn node.
 - [ ] (vừa, bắt buộc từ ~150K) Nhiều IP nguồn nginx (`proxy_bind`) hoặc nhiều LB, hoặc broker tự
       terminate TLS và LB chỉ chuyển L4.
-- [ ] (vừa, bắt buộc) Bỏ các vòng quét toàn bộ etcd theo chu kỳ (prune: 548b57e đã gom thành 2 range
+- [x] (nhánh `perf/etcd-periodic-scans` c7553535b, chờ PR) Bỏ các vòng quét toàn bộ etcd theo chu kỳ (prune: 548b57e đã gom thành 2 range
       read, nhưng vẫn quét hết mọi client).
 - [ ] (**lớn, đổi kiến trúc**) Không ghi session/subscription từng client lên etcd: giữ tại node, tìm chủ
       phiên bằng consistent hashing/gossip; etcd chỉ còn metadata cluster (cách EMQX/Mria tách).
@@ -466,9 +466,23 @@ nginx TLS, `docker restart nginx` → rớt cùng lúc; đếm thời gian tới
 - [x] (vừa) Gộp goroutine/keepalive mỗi conn (PR #25). Còn: GOMEMLIMIT theo node.
 - [ ] (lớn, ngoài fluxmq) Downstream (queue, consumer, DB) chịu ~33K msg/s.
 
-**Đo trước khi làm.** Bước rẻ nhất: bench riêng etcd trên testvm — 100K client kết nối lại cùng lúc, đo
-thời gian ghi `/sessions` + `/subscriptions`, độ trễ etcd, ảnh hưởng leader election. Cho ngay trần thật
-của etcd mà không cần dựng 1M conn.
+**Đo trước khi làm.** ĐÃ ĐO 12-09 (testvm 8 CPU, 3 node 3,5 GiB, TCP thẳng không nginx,
+`~/work/estorm100k/run.sh`; kill -9 100K client rồi kết nối lại ngay):
+
+| | d06270680 | 4d41c81 |
+|---|---|---|
+| Kết nối dần 100K (đặt 2000/s) | 134–150 s (~700/s), 0 lỗi, etcd p99 ≤ 50 ms, 3 lượt/thiết bị (clean) / 4 (bền) | 142 s, 0 lỗi |
+| Bão 100K clean=true | 246 s (~400/s) | 316 s |
+| Bão 100K clean=false | 274 s | 212 s |
+
+- Trần: etcd ~1.900 lượt KV/s ≈ 625 phiên/s; thực tế chỉ 250–470/s vì request chờ slot KV (128/node)
+  tới hết hạn 5 s → 7 lượt/thiết bị thay vì 3, 90–170K ERROR `context deadline exceeded`/node.
+  Không OOM/restart, client nào cũng vào lại được. Prod ~10K loa ≈ 30 s.
+- Quét định kỳ ở 100K (mỗi node/5'): owner 3,3 MB, self-heal 2,8 MB, prune 5,5 MB, sub cache 28,4 MB
+  (+ dựng lại trie) → cụm ~120 MB/5'. Đã sửa (dòng trên).
+- [ ] (vừa) Từ chối sớm khi etcd quá tải: giới hạn số CONNECT đang chờ etcd mỗi node, chờ quá ~1 s thì
+      CONNACK 0x03/0x88 ngay, không để request chờ slot tới hết 5 s. Ước tính hồi phục bão nhanh ~2×.
+      Cần firmware backoff + jitter (mục dưới) mới hiệu quả hết.
 
 **Xong khi.** Có số đo trần etcd (100K reconnect) + kế hoạch kiến trúc trạng thái client được duyệt.
 
@@ -491,6 +505,7 @@ của etcd mà không cần dựng 1M conn.
 Mỗi lần merge upstream absmach/fluxmq: ghi lại mục nào ở đây upstream đã làm (tránh làm trùng), và
 mục nào fork làm nên gửi PR ngược (metrics Prometheus, trần unacked là ứng viên tốt).
 
+- 12-09: main d06270680 soak testvm ĐẠT (`~/work/s1209.sh` + rerun `s1209b.sh`: bench 50K, t13, t30×3, repro 20', soak 180', t2).
 - 12-09: PR #27 merge upstream đến b4f348c7a (#712–#722; auth callout thêm connection/protocol, topic giữ nguyên). 71 gói PASS.
 
 ## Test chập chờn đã biết
