@@ -567,6 +567,7 @@ func main() {
 		queueLogStore *logStorage.Adapter
 		stopCluster   func() error
 		raftStats     prommetrics.RaftStatser // nil unless queue raft runs
+		raftLeaders   health.RaftLeaders      // nil unless queue raft runs
 	)
 	if cfg.Cluster.Enabled {
 		// Build transport TLS config if enabled
@@ -1067,8 +1068,16 @@ func main() {
 			if raftCoordinator != nil {
 				qm.SetRaftCoordinator(raftCoordinator)
 				raftStats, _ = raftCoordinator.(prommetrics.RaftStatser)
+				if gl, ok := raftCoordinator.(interface{ GroupLeaders() map[string]string }); ok {
+					raftLeaders = gl.GroupLeaders
+				}
 			} else if defaultRaftManager != nil {
 				qm.SetRaftManager(defaultRaftManager)
+				if defaultRaftManager.IsEnabled() {
+					raftLeaders = func() map[string]string {
+						return map[string]string{"default": defaultRaftManager.LeaderID()}
+					}
+				}
 			}
 
 			groupIDs := make([]string, 0, len(groupRuntimes))
@@ -1501,7 +1510,7 @@ func main() {
 			}
 			slog.Info("Prometheus metrics enabled", "address", cfg.Server.HealthAddr, "path", "/metrics")
 		}
-		healthServer := health.New(healthCfg, b, cl, store, logger)
+		healthServer := health.New(healthCfg, b, cl, store, logger).WithRaft(raftLeaders)
 
 		wg.Add(1)
 		go func() {

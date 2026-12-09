@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/absmach/fluxmq"
@@ -54,6 +55,9 @@ type Server struct {
 	logger   *slog.Logger
 	server   *http.Server
 	listener net.Listener
+
+	raftLeaders RaftLeaders
+	everReady   atomic.Bool // quorum seen once since start; see handleReadyz
 }
 
 // New creates a new health check server.
@@ -73,6 +77,8 @@ func New(cfg Config, b *broker.Broker, cl cluster.Cluster, st storage.Store, log
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", s.handleHealth)
 	mux.HandleFunc("/ready", s.handleReady)
+	mux.HandleFunc("/livez", s.handleLivez)
+	mux.HandleFunc("/readyz", s.handleReadyz)
 	mux.HandleFunc("/cluster/status", s.handleClusterStatus)
 	for pattern, h := range cfg.Handlers {
 		mux.Handle(pattern, h)

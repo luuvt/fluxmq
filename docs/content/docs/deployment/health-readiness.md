@@ -17,6 +17,8 @@ All endpoints are served by the health server when `server.health_enabled: true`
 
 | Endpoint          | Method | Purpose                                        |
 | ----------------- | ------ | ---------------------------------------------- |
+| `/livez`          | GET    | Liveness probe (same answer as `/health`)      |
+| `/readyz`         | GET    | Readiness probe with etcd and raft quorum gate |
 | `/health`         | GET    | Liveness probe — is the process alive?         |
 | `/ready`          | GET    | Readiness probe — can the node accept traffic? |
 | `/cluster/status` | GET    | Cluster membership and leadership info         |
@@ -138,6 +140,40 @@ When clustering is disabled, the `cluster` check is omitted:
 
 ---
 
+## GET /livez
+
+Same response as `/health`. Provided so probe paths follow the `/livez` and
+`/readyz` convention. Point `livenessProbe` here, never at a readiness
+endpoint: a storage or cluster outage must not make the kubelet restart pods.
+
+---
+
+## GET /readyz
+
+Same response shape as `/ready`, with two more checks for clustered nodes:
+
+| Component | Condition checked                                                     |
+| --------- | --------------------------------------------------------------------- |
+| **etcd**  | The embedded etcd member sees a leader (local state, no network call) |
+| **raft**  | Every enabled queue raft group has a leader                           |
+
+Faults are split by scope:
+
+- **Local** (broker, storage, cluster NodeID): always `503 not_ready`.
+- **Quorum** (etcd, raft): `503 not_ready` only until the node has seen both
+  once since it started, so a rolling restart waits for the restarted node to
+  rejoin before moving on. After that a quorum loss returns `200 degraded`:
+  it affects every node alike, and failing all of them would remove every
+  endpoint at once.
+- Unreachable peers: `200 degraded`, as in `/ready`.
+
+The startup gate needs the pods to start in parallel
+(`podManagementPolicy: Parallel`) and peer discovery through a headless
+service with `publishNotReadyAddresses: true`; with `OrderedReady` the first
+pod would wait forever for a quorum the later pods provide.
+
+---
+
 ## GET /cluster/status
 
 Returns cluster membership information. Useful for dashboards and debugging
@@ -187,14 +223,14 @@ admin API, which reports a version per node.
 ```yaml
 livenessProbe:
   httpGet:
-    path: /health
+    path: /livez
     port: 8081
   initialDelaySeconds: 5
   periodSeconds: 10
 
 readinessProbe:
   httpGet:
-    path: /ready
+    path: /readyz
     port: 8081
   initialDelaySeconds: 10
   periodSeconds: 5
