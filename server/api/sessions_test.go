@@ -606,7 +606,16 @@ func connectAMQP(t *testing.T, b *amqpbroker.Broker, count int) []string {
 		}
 		t.Cleanup(func() { client.Close() })
 	}
-	ids := b.ConnectionIDs()
+	// Dial returns on Connection.OpenOk, before the server registers the connection.
+	var ids []string
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ids = b.ConnectionIDs()
+		if len(ids) == count || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	if len(ids) != count {
 		t.Fatalf("expected %d AMQP connections, got %v", count, ids)
 	}
