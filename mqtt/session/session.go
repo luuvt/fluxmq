@@ -664,9 +664,13 @@ func (s *Session) RequeuePending(msg *message.Envelope) {
 // ACK handlers to refill the pipeline after a slot opens. Returns without
 // action if there is nothing pending.
 func (s *Session) DrainOnePending(deliver func(msg *message.Envelope, onSent func())) {
-	if item, ok := s.pending.pop(); ok {
-		deliver(item.msg, item.onSent)
-	}
+	s.pending.drainOne(func(item pendingItem) { deliver(item.msg, item.onSent) })
+}
+
+// HasPending reports whether messages wait in, or are being drained from, the
+// pending queue. A new delivery must queue behind them to keep their order.
+func (s *Session) HasPending() bool {
+	return s.pending.busy()
 }
 
 // drainPendingToOffline moves all remaining pending messages to the offline queue.

@@ -171,6 +171,13 @@ func (b *Broker) deliverQoS(ctx context.Context, s *session.Session, msg *messag
 		if !s.AcquireSendQuota(packetID, gen) {
 			return b.releaseLease(ctx, s, msg, gen, attempt)
 		}
+	} else if !fromPending(ctx) && s.HasPending() && s.TryEnqueuePending(msg, nil) {
+		// Older messages are waiting for quota; going ahead of them would
+		// reorder the session's deliveries. A full queue falls through below.
+		if s.HasSendQuota(gen) {
+			b.drainOnePending(ctx, s)
+		}
+		return 0, nil
 	} else if !s.TryAcquireSendQuota(packetID, gen) {
 		// A superseded generation must be retried against the current connection,
 		// not treated as capacity exhaustion (the replacement may never produce
