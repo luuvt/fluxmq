@@ -119,7 +119,7 @@ type connection struct {
 	sendMu           sync.Mutex
 	control          *sendQueue // nil in sync mode
 	data             *sendQueue
-	ready            chan struct{} // signalled when either queue gains an item
+	senderRunning    atomic.Bool // a send loop goroutine exists; see startSender
 	closeCh          chan struct{}
 	closeOnce        sync.Once
 	socketClosed     chan struct{}
@@ -314,13 +314,10 @@ func NewConnectionWithVersion(conn net.Conn, queueSize int, disconnectOnFull boo
 		if controlCap < 1 {
 			controlCap = 1
 		}
-		c.ready = make(chan struct{}, 1)
-		c.control = newSendQueue(controlCap, c.ready)
-		c.data = newSendQueue(queueSize, c.ready)
+		c.control = newSendQueue(controlCap, c.startSender)
+		c.data = newSendQueue(queueSize, c.startSender)
 		c.closeCh = make(chan struct{})
 		c.socketClosed = make(chan struct{})
-
-		go c.sendLoop()
 	}
 
 	return c
@@ -498,9 +495,33 @@ func (c *connection) writeSync(pkt packets.ControlPacket, onSent func()) error {
 	return nil
 }
 
+// startSender runs the send loop unless one is running. The loop exits when the
+// queues are empty, so an idle connection keeps no writer goroutine.
+func (c *connection) startSender() {
+	if c.senderRunning.CompareAndSwap(false, true) {
+		go c.sendLoop()
+	}
+}
+
+// idleExit ends an idle send loop, or reports false when work arrived after the
+// last pop and this loop must go on. A producer that pushed while the loop was
+// still marked running did not start another one.
+func (c *connection) idleExit() bool {
+	c.senderRunning.Store(false)
+	if c.control.len() == 0 && c.data.len() == 0 && !c.closed.Load() {
+		return true
+	}
+	return !c.senderRunning.CompareAndSwap(false, true) // lost to a newly started loop
+}
+
 func (c *connection) sendLoop() {
-	defer c.closeSocket()
-	defer c.drainSendQueues()
+	idle := false
+	defer func() {
+		if !idle {
+			c.drainSendQueues()
+			c.closeSocket()
+		}
+	}()
 	// w is borrowed from sendBufPool while there is work and returned before
 	// the loop blocks idle, so an idle connection holds no send buffer.
 	var w *bufio.Writer
@@ -590,38 +611,12 @@ func (c *connection) sendLoop() {
 			continue
 		}
 
-		// Phase 4: Block until the next item arrives. The last flush emptied w.
+		// Phase 4: nothing queued. The last flush emptied w; exit until the
+		// next push or Close starts a loop again.
 		releaseSendBuf(w)
 		w = nil
-		select {
-		case <-c.closeCh:
-			w = acquireSendBuf(c.sock)
-			c.drainControlOnClose(w, &pending)
-			return
-		case <-c.ready:
-		}
-		if c.closed.Load() {
-			w = acquireSendBuf(c.sock)
-			c.drainControlOnClose(w, &pending)
-			return
-		}
-		item, ok := c.control.tryPop()
-		if !ok {
-			if item, ok = c.data.tryPop(); ok {
-				c.noteDequeued()
-			}
-		}
-		if !ok {
-			continue // a stale signal; the queues were already drained
-		}
-		w = acquireSendBuf(c.sock)
-		if !c.doPack(w, item, &pending) {
-			return
-		}
-		// Flush immediately after a blocking receive. This preserves control
-		// priority: once one item is taken from an idle loop, we write it out
-		// before potentially packing additional queued data.
-		if !c.flushAndNotify(w, &pending) {
+		if c.idleExit() {
+			idle = true
 			return
 		}
 	}
@@ -724,6 +719,10 @@ func (c *connection) markClosed() {
 		c.closeOnce.Do(func() {
 			close(c.closeCh)
 		})
+		// A loop drains queued control packets and closes the socket.
+		if c.control != nil {
+			c.startSender()
+		}
 	}
 }
 

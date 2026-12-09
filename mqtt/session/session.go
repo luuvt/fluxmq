@@ -874,6 +874,15 @@ func (s *Session) Conn() core.Connection {
 	return s.conn
 }
 
+// HasInflight reports whether any message is in flight; true if the tracker
+// cannot count.
+func (s *Session) HasInflight() bool {
+	if c, ok := s.msgHandler.Inflight().(interface{ Count() int }); ok {
+		return c.Count() > 0
+	}
+	return true
+}
+
 // Inflight returns the inflight message tracker for operations.
 func (s *Session) Inflight() messages.Inflight {
 	return s.msgHandler.Inflight()
