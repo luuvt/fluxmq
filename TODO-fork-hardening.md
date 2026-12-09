@@ -329,7 +329,7 @@ restore; bản cũ chạy trên data mới thì kẹt consumer, mất message im
 - [x] Proto cluster (gRPC giữa node): có `buf breaking` (đang có `proto-breaking`) — test cluster lẫn bản
       N-1/N: `rolling-upgrade.sh` chạy cụm lẫn bản suốt quá trình nâng, nằm trong chaos hằng đêm (PR #23,
       bản cũ = `CHAOS_OLD_REF`). 12-09 d3ec6e4 → 4d41c8165 PASS.
-- [ ] Mẫu manifest k8s trong `deployments/` có sẵn initContainer backup theo version (tổng quát hoá cái
+- [x] (PR #29, chờ merge: cờ `-data-format-status` + mẫu trong docs upgrades, dùng chung mọi release) Mẫu manifest k8s trong `deployments/` có sẵn initContainer backup theo version (tổng quát hoá cái
       đang dùng ở deploy_aiot), bật bằng 1 biến.
 
 **Xong khi.** Thử chạy image cũ trên data mới → thoát với lỗi FORMAT; test cluster lẫn bản pass.
@@ -458,7 +458,7 @@ nginx TLS, `docker restart nginx` → rớt cùng lúc; đếm thời gian tới
 - [ ] (nhỏ) sysctl: `nf_conntrack_max`, fd, `tcp_mem`; ghi vào manifest/hướng dẫn node.
 - [ ] (vừa, bắt buộc từ ~150K) Nhiều IP nguồn nginx (`proxy_bind`) hoặc nhiều LB, hoặc broker tự
       terminate TLS và LB chỉ chuyển L4.
-- [x] (nhánh `perf/etcd-periodic-scans` c7553535b, chờ PR) Bỏ các vòng quét toàn bộ etcd theo chu kỳ (prune: 548b57e đã gom thành 2 range
+- [x] (PR #28, chờ merge) Bỏ các vòng quét toàn bộ etcd theo chu kỳ (prune: 548b57e đã gom thành 2 range
       read, nhưng vẫn quét hết mọi client).
 - [ ] (**lớn, đổi kiến trúc**) Không ghi session/subscription từng client lên etcd: giữ tại node, tìm chủ
       phiên bằng consistent hashing/gossip; etcd chỉ còn metadata cluster (cách EMQX/Mria tách).
@@ -480,7 +480,7 @@ nginx TLS, `docker restart nginx` → rớt cùng lúc; đếm thời gian tới
   Không OOM/restart, client nào cũng vào lại được. Prod ~10K loa ≈ 30 s.
 - Quét định kỳ ở 100K (mỗi node/5'): owner 3,3 MB, self-heal 2,8 MB, prune 5,5 MB, sub cache 28,4 MB
   (+ dựng lại trie) → cụm ~120 MB/5'. Đã sửa (dòng trên).
-- [ ] (vừa) Từ chối sớm khi etcd quá tải: giới hạn số CONNECT đang chờ etcd mỗi node, chờ quá ~1 s thì
+- [~] (nhánh `perf/connect-admission` c48a00715, đang đo bão 100K) Từ chối sớm khi etcd quá tải: giới hạn số CONNECT đang chờ etcd mỗi node, chờ quá ~1 s thì
       CONNACK 0x03/0x88 ngay, không để request chờ slot tới hết 5 s. Ước tính hồi phục bão nhanh ~2×.
       Cần firmware backoff + jitter (mục dưới) mới hiệu quả hết.
 
