@@ -1,0 +1,67 @@
+name: Chaos
+
+# Three-node restart and rolling-upgrade tests (tests/chaos/README.md) on
+# GitHub-hosted runners: nightly on main, by hand, and on PRs touching them.
+on:
+  schedule:
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+    inputs:
+      old_ref:
+        description: "Release the build must upgrade from (commit or tag); empty = CHAOS_OLD_REF variable"
+        required: false
+      cycles:
+        description: "node-restart.sh cycles"
+        required: false
+        default: "5"
+  pull_request:
+    paths:
+      - "tests/chaos/**"
+      - ".github/workflows/chaos.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chaos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chaos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      OLD_REF: ${{ inputs.old_ref || vars.CHAOS_OLD_REF || 'd3ec6e4' }}
+      CYCLES: ${{ inputs.cycles || '5' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build images
+        run: |
+          docker build -q -f deployments/docker/Dockerfile --build-arg VERSION="${GITHUB_SHA::12}" -t fluxmq-broker:new .
+          git worktree add -q /tmp/old "$OLD_REF"
+          docker build -q -f /tmp/old/deployments/docker/Dockerfile --build-arg VERSION="$OLD_REF" -t fluxmq-broker:old /tmp/old
+
+      - name: node-restart
+        run: tests/chaos/node-restart.sh fluxmq-broker:new "$CYCLES" tests/chaos/out/node-restart
+
+      - name: rolling-upgrade from ${{ env.OLD_REF }}
+        if: ${{ !cancelled() }}
+        run: tests/chaos/rolling-upgrade.sh fluxmq-broker:old fluxmq-broker:new tests/chaos/out/rolling-upgrade
+
+      - name: Upload results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: chaos-${{ github.run_id }}
+          path: tests/chaos/out/
+          retention-days: 14
