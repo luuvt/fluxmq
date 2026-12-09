@@ -28,7 +28,8 @@ type AuthnResult struct {
 //
 // The context carries the caller's cancellation: an implementation that talks
 // to a remote service must abandon the call when the broker closes the
-// connection or shuts down.
+// connection or shuts down. When the transport recorded how the client
+// connected, ConnectionInfoFrom returns it from the same context.
 type Authenticator interface {
 	Authenticate(ctx context.Context, clientID, username, secret string) (*AuthnResult, error)
 }
@@ -44,6 +45,24 @@ type Authenticator interface {
 type Authorizer interface {
 	CanPublish(ctx context.Context, clientID string, topic string) bool
 	CanSubscribe(ctx context.Context, clientID string, filter string) bool
+}
+
+type ingressProtocolKey struct{}
+
+// WithIngressProtocol records on ctx the protocol a request arrived over, one
+// of the HookProtocol constants. A transport that authorizes through another
+// protocol's engine, as the HTTP and CoAP bridges do through the MQTT broker,
+// sets it so an authorizer that reports protocols names the right one. The
+// decision still goes through the Authorizer's own methods, so an authorizer
+// that wraps another keeps applying its policy.
+func WithIngressProtocol(ctx context.Context, protocol string) context.Context {
+	return context.WithValue(ctx, ingressProtocolKey{}, protocol)
+}
+
+// IngressProtocol returns the protocol recorded by WithIngressProtocol.
+func IngressProtocol(ctx context.Context) (string, bool) {
+	protocol, ok := ctx.Value(ingressProtocolKey{}).(string)
+	return protocol, ok
 }
 
 // AuthEngineOption configures an AuthEngine.
