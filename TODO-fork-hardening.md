@@ -167,8 +167,8 @@ connect, kể cả loa idle → ~20% của ~150 KB/conn đo 09-26.
 - [ ] ~~AMQP: trần unacked mặc định khi client không đặt prefetch~~ (không cần nữa): `amqp.default_max_unacked` (gợi ý 10000).
       Vượt trần → ngừng giao cho consumer đó (flow như prefetch đầy), log WARN 1 lần/phút kèm
       clientid/queue/group, tăng `fluxmq_consumer_unacked_capped_total`.
-- [~] AMQP: `server.amqp091.unacked_timeout` (như `consumer_timeout` RabbitMQ) — PR #22 (12-09, chưa
-      merge): quá hạn → Channel.Close 406, WARN, `fluxmq_amqp_unacked_timeouts_total`. Chỉ tính delivery
+- [~] AMQP: `server.amqp091.unacked_timeout` (như `consumer_timeout` RabbitMQ) — PR #22 (ĐÃ merge
+      12-09, 0e7ae3b09): quá hạn → Channel.Close 406, WARN, `fluxmq_amqp_unacked_timeouts_total`. Chỉ tính delivery
       queue không auto-commit (aiot_cloud toàn AutoAck → không bị ảnh hưởng). e2e 3 node 5s: consumer kẹt
       bị đóng sau 5,6 s, consumer còn lại 300/300. Mặc định tắt.
 - [x] Rà mọi map/slice `pending`, `inflight`, `unacked` theo consumer → bảng trên (12-06).
@@ -282,7 +282,7 @@ commit message.
 - [~] Đưa t13/t30/tbr vào repo `tests/chaos/` (12-08, PR #16 — chạy testvm 12-08: node-restart, rolling-upgrade rb→p13b, upgrade-rollback 0af40d6⇄p13b đều PASS, mất 0 trùng 0):
       `rolling-upgrade.sh`, `node-restart.sh`, `upgrade-rollback.sh`, `check.py` (mất = 0 → FAIL),
       `make chaos [CHAOS_OLD=]`. Ngưỡng trùng: đặt sau khi có số đo với queue đúng.
-- [~] CI fork: PR #23 (12-09, chưa merge) `.github/workflows/chaos.yml` trên runner GitHub-hosted (không
+- [~] CI fork: PR #23 (ĐÃ merge 12-09, 4d41c8165) `.github/workflows/chaos.yml` trên runner GitHub-hosted (không
       self-hosted: repo public) — hằng đêm 01:00 +07, workflow_dispatch, PR đụng tests/chaos; bản cũ =
       biến repo `CHAOS_OLD_REF` (mặc định d3ec6e4, đổi sau mỗi lần deploy prod). Lần chạy đầu PASS ~35 phút.
       Gate trước tag: `gh run list --workflow chaos.yml --commit <sha>`.
