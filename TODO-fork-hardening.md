@@ -312,8 +312,9 @@ restore; bản cũ chạy trên data mới thì kẹt consumer, mất message im
       prod chỉ từng có layout 2, bản cũ không đọc FORMAT nên chỉ bảo vệ rollback từ sau bản này.
 - [~] Quy tắc (đã ghi ở docs `deployment/upgrades`, chưa có `migrate --down`): mỗi đổi layout có migration + (nếu được) lệnh hạ cấp `fluxmq migrate --down`; không được
       thì CHANGELOG ghi "một chiều" + checklist backup.
-- [ ] Proto cluster (gRPC giữa node): có `buf breaking` (đang có `proto-breaking`) — thêm test chạy
-      cluster 3 node lẫn bản N và N-1 (image cũ + mới) trong `tests/chaos/`.
+- [x] Proto cluster (gRPC giữa node): có `buf breaking` (đang có `proto-breaking`) — test cluster lẫn bản
+      N-1/N: `rolling-upgrade.sh` chạy cụm lẫn bản suốt quá trình nâng, nằm trong chaos hằng đêm (PR #23,
+      bản cũ = `CHAOS_OLD_REF`). 12-09 d3ec6e4 → 4d41c8165 PASS.
 - [ ] Mẫu manifest k8s trong `deployments/` có sẵn initContainer backup theo version (tổng quát hoá cái
       đang dùng ở deploy_aiot), bật bằng 1 biến.
 
