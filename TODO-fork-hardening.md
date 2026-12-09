@@ -282,9 +282,12 @@ commit message.
 - [~] MQTT persistent session khi chuyển node (12-08, PR #19 abedf0f7e, chưa merge): takeover trả
       `session_present=0` và inflight QoS1/2 chưa ack **kẹt mãi** (main: không gửi lại sau 150 s; sửa: DUP
       sau 0,01 s). Gốc: handler dùng `!isNew` thay `claim.continuesSession`; inflight khôi phục có
-      SentAt=0 nên retry không chọn. Còn: kiểm offline queue đi theo khi takeover (chưa đo e2e).
-- [ ] Test chập chờn có sẵn: `TestMaxExpiryIntervalLeavesSmallerValues` FAIL 17–23/60 lần `-race` trên
-      main (session chưa bị xoá ngay sau DISCONNECT expiry 0).
+      SentAt=0 nên retry không chọn. Offline queue đi theo khi takeover: ĐẠT (12-09, 5/500/2000 tin, mất 0
+      trùng 0, cả main lẫn bản sửa).
+- [~] Tin QoS1/2 vượt hàng chờ pending → giao sai thứ tự (chế độ inflight_overflow=1, prod đang dùng):
+      PR #20 3224c61f8 (12-09, chưa merge). e2e 2000 tin: main đảo 1/6 lượt, bản sửa 0.
+- [x] Test chập chờn `TestMaxExpiryIntervalLeavesSmallerValues` (callback DISCONNECT chạy goroutine) — sửa
+      trong PR #19 (7b8d2f95c), 60/60 PASS.
 
 **Xong khi.** t13 trùng ≤ 50/batch, mất 0 ở 3 lần chạy liên tiếp; chaos tests chạy được bằng 1 lệnh
 `make chaos` trên testvm.
