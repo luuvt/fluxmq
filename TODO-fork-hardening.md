@@ -14,7 +14,7 @@ Thứ tự đề xuất: P0-1 → P0-2 → P1-3 → P2-4 → P2-5 → P2-6 → P
 
 ---
 
-> **12-09:** PR #9–#21 đã merge vào main (f8b34b359; #21 sửa smoke config). Gộp thử trước: `go test -race ./...` 71/71 PASS, lint 0. **Chưa deploy prod.**
+> **12-09:** PR #9–#21 đã merge vào main (f8b34b359; #21 sửa smoke config). Gộp thử trước: `go test -race ./...` 71/71 PASS, lint 0. **Chưa deploy prod** — 12-09 user dời deploy (nginx d3914c7 trước, rồi fluxmq f8b34b359) sang đêm; aiot_cloud không cần sửa gì (đã rà).
 
 ## Tình trạng hiện tại (đọc trước)
 
@@ -167,9 +167,10 @@ connect, kể cả loa idle → ~20% của ~150 KB/conn đo 09-26.
 - [ ] ~~AMQP: trần unacked mặc định khi client không đặt prefetch~~ (không cần nữa): `amqp.default_max_unacked` (gợi ý 10000).
       Vượt trần → ngừng giao cho consumer đó (flow như prefetch đầy), log WARN 1 lần/phút kèm
       clientid/queue/group, tăng `fluxmq_consumer_unacked_capped_total`.
-- [ ] AMQP: `amqp.unacked_timeout` (tuỳ chọn, như `consumer_timeout` RabbitMQ): delivery không ack quá
-      N phút → đóng channel với lỗi PRECONDITION_FAILED, message trả về queue. Mặc định tắt; bật trên prod
-      sau khi đo.
+- [~] AMQP: `server.amqp091.unacked_timeout` (như `consumer_timeout` RabbitMQ) — PR #22 (12-09, chưa
+      merge): quá hạn → Channel.Close 406, WARN, `fluxmq_amqp_unacked_timeouts_total`. Chỉ tính delivery
+      queue không auto-commit (aiot_cloud toàn AutoAck → không bị ảnh hưởng). e2e 3 node 5s: consumer kẹt
+      bị đóng sau 5,6 s, consumer còn lại 300/300. Mặc định tắt.
 - [x] Rà mọi map/slice `pending`, `inflight`, `unacked` theo consumer → bảng trên (12-06).
 - [x] A2+A3 (12-06, nhánh `feat/p0-2-consumer-busy` 2346abb57, chưa push/deploy): trần 1024/16 MiB chỉ
       cho pub/sub + stream auto-commit (queue thường giữ cũ vì PEL đã chặn, từ chối tốn lượt giao → DLQ);
