@@ -100,7 +100,17 @@ var (
 	raftFSMPending   = desc("raft_fsm_pending", "Committed entries waiting to be applied.", "group")
 	raftLastContact  = desc("raft_last_contact_seconds", "Seconds since a follower last heard from the leader; 0 on the leader.", "group")
 	raftPeers        = desc("raft_peers", "Other voters in the raft group.", "group")
+
+	etcdRequestSeconds = desc("etcd_request_duration_seconds", "etcd client unary calls from this node, by method; excludes the wait for a KV slot.", "method")
+	etcdRequestErrors  = desc("etcd_request_errors_total", "etcd client unary calls that returned an error, by method.", "method")
+	etcdKVInflight     = desc("etcd_kv_inflight", "etcd KV calls from this node in flight.")
+	etcdKVWait         = desc("etcd_kv_wait_seconds_total", "Seconds etcd KV calls waited for one of the node's in-flight slots.")
 )
+
+// EtcdStatser is implemented by clusters backed by etcd.
+type EtcdStatser interface {
+	EtcdStats() cluster.EtcdStats
+}
 
 // ClusterInfo is the part of the cluster the collector reads.
 type ClusterInfo interface {
@@ -170,6 +180,7 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 		queueOps, queuePoison, queuePELHigh, queueCaptureKO,
 		clusterNodes, clusterLeader, raftLeader, raftState, raftTerm, raftCommitIndex,
 		raftAppliedIndex, raftFSMPending, raftLastContact, raftPeers,
+		etcdRequestSeconds, etcdRequestErrors, etcdKVInflight, etcdKVWait,
 	} {
 		ch <- d
 	}
@@ -210,6 +221,23 @@ func (c *Collector) collectCluster(ch chan<- prometheus.Metric) {
 	gauge(ch, clusterNodes, float64(healthy), "true")
 	gauge(ch, clusterNodes, float64(unhealthy), "false")
 	gauge(ch, clusterLeader, boolGauge(leader))
+
+	if es, ok := c.cluster.(EtcdStatser); ok {
+		collectEtcd(ch, es.EtcdStats())
+	}
+}
+
+func collectEtcd(ch chan<- prometheus.Metric, s cluster.EtcdStats) {
+	for _, m := range s.Methods {
+		buckets := make(map[float64]uint64, len(m.Buckets))
+		for i, ub := range cluster.EtcdLatencyBuckets {
+			buckets[ub] = m.Buckets[i]
+		}
+		ch <- prometheus.MustNewConstHistogram(etcdRequestSeconds, m.Count, m.Sum, buckets, m.Method)
+		counter(ch, etcdRequestErrors, m.Errors, m.Method)
+	}
+	gauge(ch, etcdKVInflight, float64(s.KVInflight))
+	ch <- prometheus.MustNewConstMetric(etcdKVWait, prometheus.CounterValue, s.KVWaitTotal)
 }
 
 var raftStates = []string{"Leader", "Follower", "Candidate", "Shutdown"}

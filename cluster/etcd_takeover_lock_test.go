@@ -85,7 +85,7 @@ func TestAcquireSessionClearsStaleTakeoverLock(t *testing.T) {
 
 func TestKVLimitInterceptor(t *testing.T) {
 	const limit = 2
-	intercept := kvLimitInterceptor(limit)
+	intercept := kvLimitInterceptor(limit, nil)
 	var inflight, peak atomic.Int32
 	release := make(chan struct{})
 	invoker := func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
