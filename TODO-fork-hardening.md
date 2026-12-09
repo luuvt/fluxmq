@@ -14,7 +14,7 @@ Thứ tự đề xuất: P0-1 → P0-2 → P1-3 → P2-4 → P2-5 → P2-6 → P
 
 ---
 
-> **12-09:** PR #9–#20 đã merge vào main (d3f74ff6a). Gộp thử trước: `go test -race ./...` 71/71 PASS, lint 0. **Chưa deploy prod.**
+> **12-09:** PR #9–#21 đã merge vào main (f8b34b359; #21 sửa smoke config). Gộp thử trước: `go test -race ./...` 71/71 PASS, lint 0. **Chưa deploy prod.**
 
 ## Tình trạng hiện tại (đọc trước)
 
