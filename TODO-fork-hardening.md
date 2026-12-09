@@ -253,8 +253,11 @@ testvm: RAM broker phẳng, consumer bị chặn/đóng đúng cấu hình, các
       stack 2 goroutine/conn (~13 KB), heap ~51 KB rải nhiều chỗ nhỏ.
 - [x] (gộp vào dòng trên) Bộ đệm đọc/ghi: không giữ `bufio.Reader/Writer` cố định cho conn idle — dùng `sync.Pool` lấy khi
       có dữ liệu, trả khi rảnh (kiểu "lazy buffer").
-- [ ] Goroutine/conn: đếm goroutine mỗi kết nối (reader, writer, keepalive, …); gộp keepalive vào 1
-      timer wheel chung thay vì timer/goroutine riêng.
+- [x] Goroutine/conn: **PR #25 ĐÃ merge (f08e8e646, 12-09), chưa deploy.** sendLoop chỉ chạy khi có gói
+      (idle còn 1 goroutine/conn); vòng đọc thức 1 s chỉ khi có tin in-flight, không thì 10 s; Shutdown
+      đánh thức vòng đọc. 100K/1 node: idle RSS 3,0→2,4 GB, CPU 75%→21% core; tải 3,3K tin/s CPU 88%→33%,
+      puback p99 hết gai 130–260 ms. Còn lại: stack goroutine đọc (~8 KB/conn) — chỉ bỏ được bằng
+      netpoll/epoll (đổi kiến trúc, chưa làm). Keepalive không cần timer wheel: dùng read deadline sẵn có.
 - [x] (#13, 610dc7ed2: hàng đợi gửi lớn dần) `max_send_queue_size 1000`: ĐÃ XÁC NHẬN (rà P0-2, M3) kênh `dataCh`+`controlCh` cấp sẵn 1250 ×
       24 B ≈ 30 KB/conn. Đổi sang hàng đợi tăng dần (slice/ring + cond hoặc kênh nhỏ + overflow) giữ nguyên
       ngữ nghĩa chặn/ErrSendQueueFull; đo lại heap/conn ở 20K idle.
@@ -359,7 +362,7 @@ không nhận lại client nào cho tới khi node khác restart (client không 
   3. MQTT 5: gửi DISCONNECT reason 0x9C (use another server) / 0x8B (server shutting down);
      MQTT 3: đóng dần theo lô (vd 1000 conn/giây) để tránh bão reconnect;
   4. flush cursor/commit rồi mới thoát.
-- [ ] etcd trên đường nóng: rà các lời gọi etcd đồng bộ khi publish/subscribe/connect; chuyển sang cache
+- [x] etcd trên đường nóng (**PR #24 ĐÃ merge cda49fefc 12-09, chưa deploy**; clean 7→4 lượt/reconnect): rà các lời gọi etcd đồng bộ khi publish/subscribe/connect; chuyển sang cache
       cục bộ + watch, chỉ ghi bất đồng bộ; timeout ngắn + retry có jitter. Đo `fluxmq_etcd_request_*`
       (P0-1) trước.
       **Rà 12-08 (đọc code, chưa đo):** hướng 1 (bỏ ghi khi SUBSCRIBE lại không đổi) = PR #15. mỗi lần loa MQTT kết nối lại (cluster bật) đi qua etcd
@@ -460,7 +463,7 @@ nginx TLS, `docker restart nginx` → rớt cùng lúc; đếm thời gian tới
 - [ ] (**lớn, đổi kiến trúc**) Không ghi session/subscription từng client lên etcd: giữ tại node, tìm chủ
       phiên bằng consistent hashing/gossip; etcd chỉ còn metadata cluster (cách EMQX/Mria tách).
 - [ ] (firmware) Kết nối lại có backoff + jitter để 1M loa không dồn cùng một giây.
-- [ ] (vừa) Gộp goroutine/keepalive mỗi conn (tiếp P1-3), GOMEMLIMIT theo node.
+- [x] (vừa) Gộp goroutine/keepalive mỗi conn (PR #25). Còn: GOMEMLIMIT theo node.
 - [ ] (lớn, ngoài fluxmq) Downstream (queue, consumer, DB) chịu ~33K msg/s.
 
 **Đo trước khi làm.** Bước rẻ nhất: bench riêng etcd trên testvm — 100K client kết nối lại cùng lúc, đo
@@ -487,3 +490,10 @@ của etcd mà không cần dựng 1M conn.
 
 Mỗi lần merge upstream absmach/fluxmq: ghi lại mục nào ở đây upstream đã làm (tránh làm trùng), và
 mục nào fork làm nên gửi PR ngược (metrics Prometheus, trần unacked là ứng viên tốt).
+
+## Test chập chờn đã biết
+
+- [ ] `tests/faults TestCrossNodeExchangeNeverStalls`: fail ~10% dưới `-race` (gốc 4d41c8165 5/40, sau
+      #25 4/~38), luôn mất các tin ĐẦU → route đăng ký lan sang node khác qua etcd watch (bất đồng bộ),
+      test gửi ngay sau SUBACK. Sửa test: chờ route có ở node kia (vd publish thử tới khi nhận) rồi mới đo.
+      Hành vi cụm (SUBACK trước khi node khác biết route) giống EMQX, không coi là bug.
