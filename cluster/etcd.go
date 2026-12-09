@@ -150,6 +150,9 @@ type EtcdCluster struct {
 	ownerCacheRev int64
 	ownerCacheMu  sync.RWMutex
 
+	// Clients whose owner key was deleted, checked for orphaned routes later.
+	orphans orphanCandidates
+
 	// Local queue consumer cache for fast queue delivery/routing lookups.
 	// queueConsumersCacheRev: see subCacheRev.
 	queueConsumersAll      map[string]*QueueConsumerInfo                       // key: queue|group|consumer
@@ -479,8 +482,8 @@ func (c *EtcdCluster) Start() error {
 
 	// Prune subscriptions orphaned before this fix existed (see
 	// pruneOrphanedSubscriptions' doc comment) once at startup, not just on
-	// reconcileSessionOwnerCache's 5-minute tick below -- otherwise a node
-	// that just picked up this fix would still spend up to 5 more minutes
+	// the periodic full scan below -- otherwise a node
+	// that just picked up this fix would still spend up to 30 more minutes
 	// dropping messages for backlog it could clean up immediately.
 	c.pruneOrphanedSubscriptions()
 
@@ -2988,24 +2991,34 @@ func (c *EtcdCluster) loadSessionOwnerCache() error {
 	return nil
 }
 
-// reconcileSessionOwnerCache periodically reloads session owners from etcd.
+// reconcileSessionOwnerCache runs the periodic owner-side upkeep: orphan
+// candidates every minute, leased-key self-heal every 5 minutes, and the full
+// owner reload plus orphan scan every 30 minutes (leader only for the scan).
 func (c *EtcdCluster) reconcileSessionOwnerCache() {
-	const reconcileInterval = 5 * time.Minute
-
-	ticker := time.NewTicker(reconcileInterval)
+	ticker := time.NewTicker(orphanCheckInterval)
 	defer ticker.Stop()
 
+	lastHeal, lastFull := time.Now(), time.Now()
 	for {
 		select {
 		case <-c.stopCh:
 			return
-		case <-ticker.C:
-			if err := c.loadSessionOwnerCache(); err != nil {
-				c.logger.Error("session owner cache reconciliation failed",
-					slog.String("error", err.Error()))
+		case now := <-ticker.C:
+			c.pruneDueOrphans(now)
+			if now.Sub(lastHeal) >= selfHealInterval {
+				lastHeal = now
+				c.selfHealLeasedKeys()
 			}
-			c.selfHealLeasedKeys()
-			c.pruneOrphanedSubscriptions()
+			if now.Sub(lastFull) >= fullReconcileInterval {
+				lastFull = now
+				if err := c.loadSessionOwnerCache(); err != nil {
+					c.logger.Error("session owner cache reconciliation failed",
+						slog.String("error", err.Error()))
+				}
+				if c.IsLeader(c.lifecycleCtx) {
+					c.pruneOrphanedSubscriptions()
+				}
+			}
 		}
 	}
 }
@@ -3090,9 +3103,19 @@ func (c *EtcdCluster) pruneSubscriptionEntries(ctx context.Context, subs []*mvcc
 	return pruned, nil
 }
 
+// leasedKeyScanPrefix is the registry prefix a leased key is listed under.
+func leasedKeyScanPrefix(key string) string {
+	for _, prefix := range []string{sessionsPrefix, queueConsumersPrefix, nodesPrefix} {
+		if strings.HasPrefix(key, prefix) {
+			return prefix
+		}
+	}
+	return key
+}
+
 // selfHealLeasedKeys re-registers tracked leased keys that are missing from
-// etcd (deleted by lease expiry while watch events were missed). All leased
-// keys live under sessionsPrefix or queueConsumersPrefix.
+// etcd (deleted by lease expiry while watch events were missed). Leased keys
+// live under sessionsPrefix, queueConsumersPrefix or nodesPrefix.
 func (c *EtcdCluster) selfHealLeasedKeys() {
 	c.leaseMu.Lock()
 	tracked := maps.Clone(c.leasedKeys)
@@ -3104,8 +3127,20 @@ func (c *EtcdCluster) selfHealLeasedKeys() {
 	ctx, cancel := context.WithTimeout(c.lifecycleCtx, 10*time.Second)
 	defer cancel()
 
+	// Owner keys are never restored, so only scan the prefixes of the other tracked keys.
+	prefixes := make(map[string]struct{})
+	for key := range tracked {
+		if _, isSessionOwner := parseSessionOwnerKey(key); isSessionOwner {
+			continue
+		}
+		prefixes[leasedKeyScanPrefix(key)] = struct{}{}
+	}
+	if len(prefixes) == 0 {
+		return
+	}
+
 	existing := make(map[string]struct{}, len(tracked))
-	for _, prefix := range []string{sessionsPrefix, queueConsumersPrefix} {
+	for prefix := range prefixes {
 		resp, err := c.client.Get(ctx, prefix, clientv3.WithPrefix(), clientv3.WithKeysOnly())
 		if err != nil {
 			c.logger.Error("leased key self-heal scan failed",
@@ -3200,6 +3235,7 @@ func (c *EtcdCluster) watchSessionOwners() {
 						c.ownerCacheMu.Lock()
 						delete(c.ownerCache, clientID)
 						c.ownerCacheMu.Unlock()
+						c.noteOwnerDeleted(clientID)
 						continue
 					}
 					value := string(event.Kv.Value)
@@ -3309,9 +3345,7 @@ func indexSubscription(sub *storage.Subscription) string {
 // etcd to evict stale entries that may have been missed by the watch (e.g. due
 // to etcd compaction, network partition, or missed delete events).
 func (c *EtcdCluster) reconcileSubscriptionCache() {
-	const reconcileInterval = 5 * time.Minute
-
-	ticker := time.NewTicker(reconcileInterval)
+	ticker := time.NewTicker(fullReconcileInterval)
 	defer ticker.Stop()
 
 	for {
