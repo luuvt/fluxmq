@@ -434,11 +434,31 @@ func warnListenerScopedBinding(cfg *config.Config, logger *slog.Logger) {
 		slog.String("effect", "a principal required to present a certificate on the mTLS listener can still connect with credentials alone on these"))
 }
 
+// runDataFormatStatus prints what this binary would do with dir and returns the exit code.
+func runDataFormatStatus(dir string) int {
+	status, err := dataformat.Status(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println(status)
+	if status == dataformat.StatusUpgrade {
+		return 3
+	}
+	return 0
+}
+
 func main() {
 	configFile := flag.String("config", "", "Path to configuration file")
 	configOptional := flag.Bool("config-optional", false,
 		"Fall back to built-in defaults when --config names a file that does not exist")
+	formatStatus := flag.String("data-format-status", "",
+		"Print empty, current or upgrade for this data directory and exit (3 = upgrade, 1 = error); for pre-upgrade backup hooks")
 	flag.Parse()
+
+	if *formatStatus != "" {
+		os.Exit(runDataFormatStatus(*formatStatus))
+	}
 
 	load := config.Load
 	if *configOptional {

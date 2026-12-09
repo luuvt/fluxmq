@@ -49,36 +49,48 @@ upgrade.
 ## Kubernetes: back up before a one-way upgrade
 
 A StatefulSet can take the backup itself, while the broker is stopped, with
-an init container on the same volume. It copies the data only while it is
-still in the old layout, so restarts after the upgrade keep the first copy
-and a retry after a rollback takes a fresh one. Set `MARK` to a path that
-exists only in the new layout (for layout 2, `data/queue/queue-logs`):
+an init container on the same volume that runs the image being deployed.
+`fluxmq -data-format-status <dir>` prints what that build will do with the
+data and exits without opening it:
+
+| Output    | Exit | Meaning                                                        |
+| --------- | ---- | -------------------------------------------------------------- |
+| `empty`   | 0    | No data yet.                                                   |
+| `current` | 0    | Data is already in this build's layout; nothing to migrate.    |
+| `upgrade` | 3    | Data has an older or unrecorded layout and will be migrated.   |
+| (error)   | 1    | Newer or unreadable layout; the broker would refuse to start.  |
+
+Backing up only on `upgrade` keeps the first copy across restarts after the
+upgrade, and a retry after a rollback takes a fresh one. The same container
+works for every release, so it can stay in the manifest:
 
 ```yaml
 initContainers:
   - name: backup-before-upgrade
-    image: alpine:3.22
-    env:
-      - name: MARK
-        value: /var/lib/fluxmq/data/queue/queue-logs
+    image: ghcr.io/absmach/fluxmq:<same tag as the broker>
     command: ["/bin/sh", "-c"]
     args:
       - |
-        set -e
         D=/var/lib/fluxmq/data; B=/var/lib/fluxmq/backup-before-upgrade
-        if [ -e "$MARK" ]; then echo "already migrated, keeping $B"; exit 0; fi
-        rm -rf "$B"; mkdir -p "$B"
-        [ -d "$D" ] && cp -a "$D" "$B/data"
-        date -u +%FT%TZ > "$B/DONE"
+        s=$(fluxmq -data-format-status "$D"); rc=$?
+        case "$rc" in
+          0) echo "data $s, keeping $B ($(cat "$B/DONE" 2>/dev/null || echo none))" ;;
+          3) set -e; rm -rf "$B"; mkdir -p "$B"; cp -a "$D" "$B/data"
+             echo "$(date -u +%FT%TZ) $(cat "$D/FORMAT" 2>/dev/null || echo unrecorded)" > "$B/DONE"; du -sh "$B" ;;
+          *) exit 1 ;;
+        esac
     volumeMounts:
       - name: data
         mountPath: /var/lib/fluxmq
 ```
+
+Builds older than this flag do not have it; for them, test for a path that
+exists only in the new layout (for layout 2, `data/queue/queue-logs`) instead.
 
 The volume needs room for a second copy of the data. To roll back, run the
 reverse step before the older release starts: move the migrated `data/`
 aside and copy `backup-before-upgrade/data` back, refusing to start if
 `DONE` is missing. `tests/chaos/initdata/` has both steps as scripts, and
 `tests/chaos/upgrade-rollback.sh` exercises them across a rolling upgrade
-and rollback. Remove the init container and the backup once a rollback is
-no longer wanted.
+and rollback. The init container can stay in place; delete the backup once
+a rollback to the older layout is no longer wanted.
