@@ -129,6 +129,8 @@ func TestAddSubscriptionCallsAndStaleCache(t *testing.T) {
 	data := `[{"ClientID":"calls-stale","Filter":"old/#","QoS":1}]`
 	_, err := c.client.Put(ctx, subscriptionsPrefix+stale, data)
 	require.NoError(t, err)
+	// Let the watch apply the put first, or it can refill the cache after the delete below.
+	require.Eventually(t, func() bool { return !c.cachedNoSubscriptions(stale) }, 5*time.Second, 10*time.Millisecond)
 	c.subCacheMu.Lock()
 	delete(c.clientSubs, stale) // watch not applied yet
 	c.subCacheMu.Unlock()
