@@ -153,6 +153,9 @@ type Broker struct {
 	traces        traceRegistry                 // clients whose packets are logged
 	stopCh        chan struct{}
 	shuttingDown  atomic.Bool
+	drainAll      atomic.Bool // every session may leave, not only paced ones
+	drainPaced    sync.Map    // session ID → struct{}: released by the shutdown pacer
+	drainMinRate  int         // releases per second at least; 0 = defaultDrainMinRate
 	closed        atomic.Bool
 	sharedSubs    *SharedSubscriptionManager
 	fanOutPool    *fanOutPool // non-nil only when AsyncFanOut is true

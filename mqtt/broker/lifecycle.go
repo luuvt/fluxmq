@@ -19,6 +19,9 @@ import (
 // retryCheckInterval is how often we check for expired inflight messages.
 const retryCheckInterval = 1 * time.Second
 
+// defaultDrainMinRate keeps small nodes draining as fast as before pacing.
+const defaultDrainMinRate = 1000
+
 // idleRetryCheckInterval bounds the read wait while nothing is in flight.
 const idleRetryCheckInterval = 10 * time.Second
 
@@ -59,7 +62,7 @@ func (b *Broker) runSession(ctx context.Context, handler protocolHandler, s *ses
 	for {
 		wait := readWait(s, keepAlive, lastActivity)
 		conn.SetReadDeadline(time.Now().Add(wait)) //nolint:errcheck // fails only on closed connection
-		if wait > retryCheckInterval && b.shuttingDown.Load() {
+		if wait > retryCheckInterval && b.mayDrain(s) {
 			conn.SetReadDeadline(time.Now()) //nolint:errcheck // Shutdown's wakeup may have come before this deadline
 		}
 
@@ -82,7 +85,7 @@ func (b *Broker) runSession(ctx context.Context, handler protocolHandler, s *ses
 						return err
 					}
 				}
-				if b.shuttingDown.Load() {
+				if b.mayDrain(s) {
 					b.telemetry.stats.DecrementConnections()
 					s.DisconnectIf(false, epoch, v5.DisconnectServerShuttingDown) //nolint:errcheck // shutdown in progress
 					return err
@@ -214,7 +217,7 @@ func (b *Broker) deliverBacklog(ctx context.Context, s *session.Session, conn co
 // nodes; sessions whose clients are already gone do not delay it.
 func (b *Broker) Shutdown(ctx context.Context, drainTimeout time.Duration) error {
 	b.shuttingDown.Store(true)
-	b.wakeReaders()
+	go b.paceDrain(ctx, drainTimeout/2)
 
 	b.telemetry.logger.Info("Starting shutdown", "drain_timeout", drainTimeout)
 
@@ -243,6 +246,61 @@ func (b *Broker) Shutdown(ctx context.Context, drainTimeout time.Duration) error
 				return b.Close()
 			}
 			b.telemetry.logger.Info("Waiting for sessions to drain", "remaining", count)
+		}
+	}
+}
+
+// mayDrain reports whether s's read loop should disconnect it for shutdown.
+func (b *Broker) mayDrain(s *session.Session) bool {
+	if !b.shuttingDown.Load() {
+		return false
+	}
+	if b.drainAll.Load() {
+		return true
+	}
+	_, ok := b.drainPaced.Load(s.ID)
+	return ok
+}
+
+// paceDrain releases connected sessions spread over window so their clients do not all reconnect at once.
+func (b *Broker) paceDrain(ctx context.Context, window time.Duration) {
+	defer func() {
+		b.drainAll.Store(true)
+		b.wakeReaders()
+	}()
+	var conns []*session.Session
+	b.sessionsMap.ForEach(func(s *session.Session) {
+		if s.IsConnected() {
+			conns = append(conns, s)
+		}
+	})
+	rate := b.drainMinRate
+	if rate <= 0 {
+		rate = defaultDrainMinRate
+	}
+	if window > 0 {
+		if need := int(float64(len(conns)) / window.Seconds()); need > rate {
+			rate = need
+		}
+	}
+	if len(conns) <= rate {
+		return
+	}
+	b.telemetry.logger.Info("Pacing shutdown disconnects", "sessions", len(conns), "per_second", rate)
+	gap := time.Second / time.Duration(rate)
+	next := time.Now()
+	for _, s := range conns {
+		b.drainPaced.Store(s.ID, struct{}{})
+		if c := s.Conn(); c != nil {
+			c.SetReadDeadline(time.Now()) //nolint:errcheck // fails only on closed connection
+		}
+		next = next.Add(gap)
+		if d := time.Until(next); d > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(d):
+			}
 		}
 	}
 }
