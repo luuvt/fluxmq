@@ -274,9 +274,18 @@ func (b *Broker) createSession(clientID string, version byte, opts session.Optio
 	// Failing past this point hands ownership back through the deferred
 	// rollback above, except where keepOwnership marks a session deliberately
 	// retained for its own principal.
+	fresh := restore.takeover == nil && restore.stored == nil
+	clusterPurged := false // the claim already dropped the orphaned cluster routes
 	if b.cluster != nil {
-		if err := b.cluster.AcquireSession(ctx, clientID, b.cluster.NodeID()); err != nil {
-			return nil, false, fmt.Errorf("failed to acquire session ownership: %w", err)
+		var acquireErr error
+		if claimer, ok := b.cluster.(cluster.FreshSessionClaimer); ok && fresh {
+			acquireErr = claimer.AcquireFreshSession(ctx, clientID, b.cluster.NodeID())
+			clusterPurged = acquireErr == nil
+		} else {
+			acquireErr = b.cluster.AcquireSession(ctx, clientID, b.cluster.NodeID())
+		}
+		if acquireErr != nil {
+			return nil, false, fmt.Errorf("failed to acquire session ownership: %w", acquireErr)
 		}
 		ownershipAcquired = true
 	}
@@ -300,8 +309,8 @@ func (b *Broker) createSession(clientID string, version byte, opts session.Optio
 	// to the new session, possibly under a different principal. It also has to
 	// claim the Will rather than merely decline to cancel it, because the sweep
 	// drops a pending Will once a session is connected under that client ID.
-	if restore.takeover == nil && restore.stored == nil {
-		orphanWill, err := b.claimOrphanedSessionState(ctx, clientID)
+	if fresh {
+		orphanWill, err := b.claimOrphanedSessionState(ctx, clientID, !clusterPurged)
 		if err != nil {
 			return nil, false, err
 		}
@@ -642,9 +651,11 @@ func (b *Broker) resolveSessionRestore(ctx context.Context, clientID string, opt
 // never got to return, silently, with nothing left to publish it from. Failing
 // before the local purge leaves the whole claim to be made again by the next
 // CONNECT, which is the only caller that can act on it.
-func (b *Broker) claimOrphanedSessionState(ctx context.Context, clientID string) (*storage.WillMessage, error) {
-	if err := b.removeOrphanedClusterSubscriptions(ctx, clientID); err != nil {
-		return nil, err
+func (b *Broker) claimOrphanedSessionState(ctx context.Context, clientID string, purgeCluster bool) (*storage.WillMessage, error) {
+	if purgeCluster {
+		if err := b.removeOrphanedClusterSubscriptions(ctx, clientID); err != nil {
+			return nil, err
+		}
 	}
 
 	var will *storage.WillMessage
@@ -827,6 +838,13 @@ func (b *Broker) dropSessionLocked(ctx context.Context, s *session.Session, rele
 		}
 	}
 
+	if ender, ok := b.cluster.(cluster.SessionEnder); ok && releaseOwnership {
+		if err := ender.EndSession(ctx, s.ID); err != nil {
+			b.logError("cluster_end_session", err, slog.String("client_id", s.ID))
+		}
+		s.ClearMessages()
+		return
+	}
 	if b.cluster != nil {
 		if err := b.cluster.RemoveAllSubscriptions(ctx, s.ID); err != nil {
 			b.logError("cluster_remove_all_subscriptions", err, slog.String("client_id", s.ID))

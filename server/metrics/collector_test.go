@@ -193,3 +193,39 @@ func TestCollectorMQTTOverflowSeries(t *testing.T) {
 	require.Equal(t, 2, testutil.CollectAndCount(c, "fluxmq_mqtt_offline_overflow_total"))
 	require.Equal(t, 1, testutil.CollectAndCount(c, "fluxmq_mqtt_qos_dropped_total"))
 }
+
+type fakeEtcdCluster struct{ fakeCluster }
+
+func (fakeEtcdCluster) EtcdStats() cluster.EtcdStats {
+	b := make([]uint64, len(cluster.EtcdLatencyBuckets))
+	for i := range b {
+		b[i] = 3
+	}
+	b[0] = 1
+	return cluster.EtcdStats{
+		Methods:     []cluster.EtcdMethodStats{{Method: "KV/Txn", Count: 4, Errors: 1, Sum: 6.5, Buckets: b}},
+		KVInflight:  2,
+		KVWaitTotal: 0.25,
+	}
+}
+
+func TestCollectorEtcd(t *testing.T) {
+	c := NewCollector(nil, nil, nil, nil).WithCluster(fakeEtcdCluster{fakeCluster{{ID: "n1", Healthy: true}}}, nil)
+	want := `
+# HELP fluxmq_etcd_kv_inflight etcd KV calls from this node in flight.
+# TYPE fluxmq_etcd_kv_inflight gauge
+fluxmq_etcd_kv_inflight 2
+# HELP fluxmq_etcd_kv_wait_seconds_total Seconds etcd KV calls waited for one of the node's in-flight slots.
+# TYPE fluxmq_etcd_kv_wait_seconds_total counter
+fluxmq_etcd_kv_wait_seconds_total 0.25
+# HELP fluxmq_etcd_request_errors_total etcd client unary calls that returned an error, by method.
+# TYPE fluxmq_etcd_request_errors_total counter
+fluxmq_etcd_request_errors_total{method="KV/Txn"} 1
+`
+	require.NoError(t, testutil.CollectAndCompare(c, strings.NewReader(want),
+		"fluxmq_etcd_kv_inflight", "fluxmq_etcd_kv_wait_seconds_total", "fluxmq_etcd_request_errors_total"))
+	require.Equal(t, 1, testutil.CollectAndCount(c, "fluxmq_etcd_request_duration_seconds"))
+	// A cluster without etcd stats emits none.
+	plain := NewCollector(nil, nil, nil, nil).WithCluster(fakeCluster{{ID: "n1"}}, nil)
+	require.Zero(t, testutil.CollectAndCount(plain, "fluxmq_etcd_kv_inflight"))
+}

@@ -81,6 +81,18 @@ type SessionOwnership interface {
 	WatchSessionOwner(ctx context.Context, clientID string) <-chan OwnershipChange
 }
 
+// FreshSessionClaimer is implemented by clusters that can claim a session and
+// drop the routes a previous session left under the client ID in one step.
+type FreshSessionClaimer interface {
+	AcquireFreshSession(ctx context.Context, clientID, nodeID string) error
+}
+
+// SessionEnder is implemented by clusters that can remove a client's routes and
+// release its session in one step.
+type SessionEnder interface {
+	EndSession(ctx context.Context, clientID string) error
+}
+
 // SubscriptionRouter manages cluster-wide subscription routing.
 type SubscriptionRouter interface {
 	// AddSubscription adds a subscription for a client.

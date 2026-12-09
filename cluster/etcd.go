@@ -83,8 +83,9 @@ type EtcdCluster struct {
 	config *EtcdConfig
 
 	// Embedded etcd server
-	etcd   *embed.Etcd
-	client *clientv3.Client
+	etcd      *embed.Etcd
+	etcdStats *etcdStats
+	client    *clientv3.Client
 
 	// For leadership election
 	election *concurrency.Election
@@ -304,11 +305,12 @@ func NewEtcdCluster(cfg *EtcdConfig, localStore storage.Store, logger *slog.Logg
 	}
 
 	// Create etcd client
+	stats := newEtcdStats()
 	client, err := clientv3.New(clientv3.Config{
 		Endpoints:   []string{clientURL.String()},
 		DialTimeout: 5 * time.Second,
 		TLS:         clientTLSConfig,
-		DialOptions: []grpc.DialOption{grpc.WithChainUnaryInterceptor(kvLimitInterceptor(etcdMaxInflightKV))},
+		DialOptions: []grpc.DialOption{grpc.WithChainUnaryInterceptor(kvLimitInterceptor(etcdMaxInflightKV, stats), metricsInterceptor(stats))},
 	})
 	if err != nil {
 		e.Close()
@@ -331,6 +333,7 @@ func NewEtcdCluster(cfg *EtcdConfig, localStore storage.Store, logger *slog.Logg
 		config:                cfg,
 		etcd:                  e,
 		client:                client,
+		etcdStats:             stats,
 		election:              election,
 		session:               s,
 		logger:                logger,
@@ -1417,12 +1420,23 @@ func (c *EtcdCluster) untrackLeasedKey(key string) {
 // is a create-only transaction; an existing claim by the same node is renewed
 // idempotently. A different owner is never overwritten here.
 func (c *EtcdCluster) AcquireSession(ctx context.Context, clientID, nodeID string) error {
+	return c.acquireSession(ctx, clientID, nodeID, false)
+}
+
+// AcquireFreshSession is AcquireSession for a CONNECT that inherits nothing: the
+// claim transaction also deletes the routes a previous session left under the
+// client ID, which saves the separate read and delete of an orphan purge.
+func (c *EtcdCluster) AcquireFreshSession(ctx context.Context, clientID, nodeID string) error {
+	return c.acquireSession(ctx, clientID, nodeID, true)
+}
+
+func (c *EtcdCluster) acquireSession(ctx context.Context, clientID, nodeID string, purgeSubs bool) error {
 	ownerKey := sessionOwnerKey(clientID)
 	takeoverKey := sessionTakeoverKey(clientID)
 
 	// Up to one lease recovery and one stale takeover lock cleared.
 	for attempt := 0; attempt < 3; attempt++ {
-		resp, leaseID, tracked, err := c.tryInitialSessionClaim(ctx, clientID, nodeID, ownerKey, takeoverKey)
+		resp, leaseID, tracked, err := c.tryInitialSessionClaim(ctx, clientID, nodeID, ownerKey, takeoverKey, purgeSubs)
 		if isLeaseNotFoundErr(err) {
 			if recoverErr := c.recoverSessionLease(ctx, leaseID); recoverErr != nil {
 				return recoverErr
@@ -1456,7 +1470,7 @@ func (c *EtcdCluster) AcquireSession(ctx context.Context, clientID, nodeID strin
 
 		// Reattach this node's idempotent claim to the current lease, but do
 		// not cross a takeover that began after the first transaction.
-		resp, leaseID, err = c.tryRenewSessionClaim(ctx, clientID, nodeID, ownerKey, takeoverKey)
+		resp, leaseID, err = c.tryRenewSessionClaim(ctx, clientID, nodeID, ownerKey, takeoverKey, purgeSubs)
 		if isLeaseNotFoundErr(err) {
 			if recoverErr := c.recoverSessionLease(ctx, leaseID); recoverErr != nil {
 				return recoverErr
@@ -1480,9 +1494,19 @@ func (c *EtcdCluster) AcquireSession(ctx context.Context, clientID, nodeID strin
 	return fmt.Errorf("acquire session %q: lease recovery exhausted", clientID)
 }
 
+// claimOps puts the owner key and, for a fresh session, deletes the client's routes.
+func claimOps(clientID, nodeID, ownerKey string, leaseID clientv3.LeaseID, purgeSubs bool) []clientv3.Op {
+	ops := []clientv3.Op{clientv3.OpPut(ownerKey, nodeID, clientv3.WithLease(leaseID))}
+	if purgeSubs {
+		ops = append(ops, clientv3.OpDelete(subscriptionsPrefix+clientID))
+	}
+	return ops
+}
+
 func (c *EtcdCluster) tryInitialSessionClaim(
 	ctx context.Context,
 	clientID, nodeID, ownerKey, takeoverKey string,
+	purgeSubs bool,
 ) (*clientv3.TxnResponse, clientv3.LeaseID, bool, error) {
 	c.leaseRecoveryMu.RLock()
 	defer c.leaseRecoveryMu.RUnlock()
@@ -1498,7 +1522,7 @@ func (c *EtcdCluster) tryInitialSessionClaim(
 	}
 	resp, err := c.client.Txn(ctx).
 		If(claimCompare, clientv3.Compare(clientv3.Version(takeoverKey), "=", 0)).
-		Then(clientv3.OpPut(ownerKey, nodeID, clientv3.WithLease(leaseID))).
+		Then(claimOps(clientID, nodeID, ownerKey, leaseID, purgeSubs)...).
 		Else(clientv3.OpGet(ownerKey), clientv3.OpGet(takeoverKey)).
 		Commit()
 	if err == nil && resp.Succeeded {
@@ -1510,6 +1534,7 @@ func (c *EtcdCluster) tryInitialSessionClaim(
 func (c *EtcdCluster) tryRenewSessionClaim(
 	ctx context.Context,
 	clientID, nodeID, ownerKey, takeoverKey string,
+	purgeSubs bool,
 ) (*clientv3.TxnResponse, clientv3.LeaseID, error) {
 	c.leaseRecoveryMu.RLock()
 	defer c.leaseRecoveryMu.RUnlock()
@@ -1520,7 +1545,7 @@ func (c *EtcdCluster) tryRenewSessionClaim(
 			clientv3.Compare(clientv3.Value(ownerKey), "=", nodeID),
 			clientv3.Compare(clientv3.Version(takeoverKey), "=", 0),
 		).
-		Then(clientv3.OpPut(ownerKey, nodeID, clientv3.WithLease(leaseID))).
+		Then(claimOps(clientID, nodeID, ownerKey, leaseID, purgeSubs)...).
 		Else(clientv3.OpGet(ownerKey), clientv3.OpGet(takeoverKey)).
 		Commit()
 	if err == nil && resp.Succeeded {
@@ -1565,6 +1590,27 @@ func txnRangeValue(resp *clientv3.TxnResponse, index int) string {
 
 // ReleaseSession releases ownership of a session, only if this node owns it.
 func (c *EtcdCluster) ReleaseSession(ctx context.Context, clientID string) error {
+	_, err := c.releaseSession(ctx, clientID)
+	return err
+}
+
+// EndSession is RemoveAllSubscriptions followed by ReleaseSession, in one
+// transaction while this node owns the session.
+func (c *EtcdCluster) EndSession(ctx context.Context, clientID string) error {
+	subsKey := subscriptionsPrefix + clientID
+	released, err := c.releaseSession(ctx, clientID, clientv3.OpDelete(subsKey))
+	if err == nil && released {
+		return nil
+	}
+	// Not the owner, or unknown outcome: remove the routes on their own, as before.
+	if _, delErr := c.client.Delete(ctx, subsKey); delErr != nil {
+		return errors.Join(err, delErr)
+	}
+	return err
+}
+
+// releaseSession deletes the owner key and extra ops if this node owns it, reporting whether it did.
+func (c *EtcdCluster) releaseSession(ctx context.Context, clientID string, extra ...clientv3.Op) (bool, error) {
 	key := sessionOwnerKey(clientID)
 
 	// Untrack before deleting so the watcher does not re-register the key
@@ -1572,9 +1618,9 @@ func (c *EtcdCluster) ReleaseSession(ctx context.Context, clientID string) error
 	c.untrackLeasedKey(key)
 
 	// CAS delete: only delete if we own it
-	_, err := c.client.Txn(ctx).
+	resp, err := c.client.Txn(ctx).
 		If(clientv3.Compare(clientv3.Value(key), "=", c.nodeID)).
-		Then(clientv3.OpDelete(key)).
+		Then(append(extra, clientv3.OpDelete(key))...).
 		Commit()
 
 	c.ownerCacheMu.Lock()
@@ -1585,7 +1631,7 @@ func (c *EtcdCluster) ReleaseSession(ctx context.Context, clientID string) error
 	}
 	c.ownerCacheMu.Unlock()
 
-	return err
+	return err == nil && resp.Succeeded, err
 }
 
 // GetSessionOwner returns the authoritative node ID that owns the session.
@@ -1654,17 +1700,25 @@ func (c *EtcdCluster) AddSubscription(ctx context.Context, clientID, filter stri
 		Options:  opts,
 	}
 
+	// The key's current value; known skips the read. A client with no routes in
+	// the watch cache is guessed absent, and the CAS below corrects a wrong guess.
+	var cur []*mvccpb.KeyValue
+	known := c.cachedNoSubscriptions(clientID)
 	for {
-		resp, err := c.client.Get(ctx, key)
-		if err != nil {
-			return fmt.Errorf("failed to get subscriptions: %w", err)
+		if !known {
+			resp, err := c.client.Get(ctx, key)
+			if err != nil {
+				return fmt.Errorf("failed to get subscriptions: %w", err)
+			}
+			cur = resp.Kvs
 		}
+		known = false
 
 		var subs []storage.Subscription
 		var modRev int64
-		if len(resp.Kvs) > 0 {
-			modRev = resp.Kvs[0].ModRevision
-			if err := json.Unmarshal(resp.Kvs[0].Value, &subs); err != nil {
+		if len(cur) > 0 {
+			modRev = cur[0].ModRevision
+			if err := json.Unmarshal(cur[0].Value, &subs); err != nil {
 				return fmt.Errorf("failed to unmarshal subscriptions: %w", err)
 			}
 		}
@@ -1700,6 +1754,7 @@ func (c *EtcdCluster) AddSubscription(ctx context.Context, clientID, filter stri
 		txnResp, err := c.client.Txn(ctx).
 			If(cmp).
 			Then(clientv3.OpPut(key, string(data))).
+			Else(clientv3.OpGet(key)).
 			Commit()
 		if err != nil {
 			return fmt.Errorf("failed to commit subscription: %w", err)
@@ -1707,7 +1762,19 @@ func (c *EtcdCluster) AddSubscription(ctx context.Context, clientID, filter stri
 		if txnResp.Succeeded {
 			return nil
 		}
+		if len(txnResp.Responses) > 0 {
+			if rr := txnResp.Responses[0].GetResponseRange(); rr != nil {
+				cur, known = rr.Kvs, true
+			}
+		}
 	}
+}
+
+// cachedNoSubscriptions reports whether the watch cache holds no routes for clientID.
+func (c *EtcdCluster) cachedNoSubscriptions(clientID string) bool {
+	c.subCacheMu.RLock()
+	defer c.subCacheMu.RUnlock()
+	return len(c.clientSubs[clientID]) == 0
 }
 
 func sameSubscription(a, b storage.Subscription) bool {
