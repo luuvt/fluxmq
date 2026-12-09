@@ -223,7 +223,7 @@ testvm: RAM broker phẳng, consumer bị chặn/đóng đúng cấu hình, các
 - [ ] Prod: đổi 5 ms (đề xuất gộp vào lần nâng 0351baf).
 - [x] Code (PR #17, đo testvm: publisher tuần tự 50ms 19 → 2153 tin/s, 16 song song 309 → 337): `route_batch_flush_when_idle`; batcher "flush ngay khi không có lô nào đang bay" để publisher tuần tự chỉ tốn RTT.
   Đụng thiết kế `TestNodeBatcherFlushBySize`/`ByDelay`, nên làm thành tuỳ chọn.
-- [ ] Sửa mẫu `deployments/cluster/config/*.yaml` về 5 ms.
+- [x] Sửa mẫu `deployments/cluster/config/*.yaml` về 5 ms (main: 5ms + flush_when_idle).
 
 ---
 
@@ -243,7 +243,7 @@ testvm: RAM broker phẳng, consumer bị chặn/đóng đúng cấu hình, các
       có dữ liệu, trả khi rảnh (kiểu "lazy buffer").
 - [ ] Goroutine/conn: đếm goroutine mỗi kết nối (reader, writer, keepalive, …); gộp keepalive vào 1
       timer wheel chung thay vì timer/goroutine riêng.
-- [ ] `max_send_queue_size 1000`: ĐÃ XÁC NHẬN (rà P0-2, M3) kênh `dataCh`+`controlCh` cấp sẵn 1250 ×
+- [x] (#13, 610dc7ed2: hàng đợi gửi lớn dần) `max_send_queue_size 1000`: ĐÃ XÁC NHẬN (rà P0-2, M3) kênh `dataCh`+`controlCh` cấp sẵn 1250 ×
       24 B ≈ 30 KB/conn. Đổi sang hàng đợi tăng dần (slice/ring + cond hoặc kênh nhỏ + overflow) giữ nguyên
       ngữ nghĩa chặn/ErrSendQueueFull; đo lại heap/conn ở 20K idle.
 - [ ] Session/subscription: intern chuỗi topic/clientid lặp lại; xem lại cấu trúc lưu subscription
