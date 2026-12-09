@@ -5,6 +5,8 @@ package broker
 
 import (
 	"errors"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -144,4 +146,111 @@ func TestDrainedMessageThatLosesQuotaKeepsItsPlace(t *testing.T) {
 	s.ReleaseSendQuota(999, gen)
 	b.drainOnePending(readLoopContext, s)
 	assert.Equal(t, []string{"first"}, conn.payloads, "the drained message lost its place")
+}
+
+// A delivery that finds quota freed by an acknowledgement whose drain has not
+// run yet must not overtake the messages already waiting in the pending queue.
+func TestNewDeliveryDoesNotOvertakePendingMessages(t *testing.T) {
+	cfg := config.Default()
+	cfg.Session.InflightOverflow = config.InflightOverflowQueue
+	b := NewBroker(memory.New(), nil, WithSessionConfig(cfg.Session))
+	t.Cleanup(func() { _ = b.Close() })
+
+	s, _, err := b.CreateSession("no-overtake", 5, session.Options{ExpiryInterval: 3600, ReceiveMaximum: 1})
+	require.NoError(t, err)
+	conn := &publishOrder{}
+	gen, err := s.Connect(conn)
+	require.NoError(t, err)
+
+	require.True(t, s.TryAcquireSendQuota(999, gen), "another delivery holds the quota")
+	_, err = b.DeliverToSession(readLoopContext, s, message.NewDelivery("t", []byte("waiting"), 1, false))
+	require.NoError(t, err)
+	require.Empty(t, conn.payloads, "no quota, so the message waits")
+
+	// The acknowledgement has returned the quota but not yet pulled the
+	// pending message through.
+	s.ReleaseSendQuota(999, gen)
+	_, err = b.DeliverToSession(readLoopContext, s, message.NewDelivery("t", []byte("later"), 1, false))
+	require.NoError(t, err)
+
+	for range 2 {
+		for _, inf := range s.Inflight().GetAll() {
+			require.NoError(t, b.AckMessage(s, inf.PacketID))
+		}
+	}
+	assert.Equal(t, []string{"waiting", "later"}, conn.payloads, "a later message overtook the pending queue")
+}
+
+// ackingConnection records PUBLISH payloads and hands their packet IDs to a
+// separate acknowledger, as a client's PUBACKs arrive on its own read loop.
+type ackingConnection struct {
+	captureConnection
+	mu       sync.Mutex
+	payloads []string
+	acks     chan uint16
+}
+
+func (c *ackingConnection) TryWriteDataPacket(p packets.ControlPacket, onSent func()) error {
+	if pub, ok := p.(*v5.Publish); ok {
+		c.mu.Lock()
+		c.payloads = append(c.payloads, string(pub.Payload))
+		c.mu.Unlock()
+		c.acks <- pub.ID
+	}
+	p.Release()
+	if onSent != nil {
+		onSent()
+	}
+	return nil
+}
+
+// One producer delivering in sequence while acknowledgements drain the pending
+// queue concurrently must see its messages arrive in the order it sent them.
+func TestPendingQueueKeepsOrderUnderConcurrentAcks(t *testing.T) {
+	const n = 3000
+	cfg := config.Default()
+	cfg.Session.InflightOverflow = config.InflightOverflowQueue
+	cfg.Session.PendingQueueSize = n
+	b := NewBroker(memory.New(), nil, WithSessionConfig(cfg.Session))
+	t.Cleanup(func() { _ = b.Close() })
+
+	s, _, err := b.CreateSession("ordered", 5, session.Options{ExpiryInterval: 3600, ReceiveMaximum: 4})
+	require.NoError(t, err)
+	conn := &ackingConnection{acks: make(chan uint16, n)}
+	_, err = s.Connect(conn)
+	require.NoError(t, err)
+
+	stop := make(chan struct{})
+	acked := make(chan struct{})
+	go func() {
+		defer close(acked)
+		for {
+			select {
+			case id := <-conn.acks:
+				_ = b.AckMessage(s, id)
+			case <-stop:
+				return
+			}
+		}
+	}()
+
+	want := make([]string, n)
+	for i := range n {
+		want[i] = strconv.Itoa(i)
+		_, err := b.DeliverToSession(readLoopContext, s, message.NewDelivery("t", []byte(want[i]), 1, false))
+		require.NoError(t, err)
+	}
+	require.Eventually(t, func() bool {
+		conn.mu.Lock()
+		defer conn.mu.Unlock()
+		return len(conn.payloads) == n
+	}, 5*time.Second, 5*time.Millisecond, "not every message was delivered")
+	close(stop)
+	<-acked
+
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	for i, got := range conn.payloads {
+		require.Equal(t, want[i], got, "message %d out of order", i)
+	}
 }

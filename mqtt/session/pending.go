@@ -20,6 +20,9 @@ type pendingQueue struct {
 	items    []pendingItem
 	head     int
 	capacity int
+	draining bool // an item is popped for delivery and not yet resolved
+
+	drainMu sync.Mutex // one drain at a time, so drained items keep their order
 }
 
 func newPendingQueue(capacity int) *pendingQueue {
@@ -57,7 +60,10 @@ func (q *pendingQueue) pushFront(item pendingItem) {
 func (q *pendingQueue) pop() (pendingItem, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	return q.popLocked()
+}
 
+func (q *pendingQueue) popLocked() (pendingItem, bool) {
 	if q.head == len(q.items) {
 		return pendingItem{}, false
 	}
@@ -76,4 +82,35 @@ func (q *pendingQueue) pop() (pendingItem, bool) {
 		q.items, q.head = q.items[:live], 0
 	}
 	return item, true
+}
+
+// busy reports whether anything is queued or being drained; a new delivery
+// that went ahead of either would overtake an older message.
+func (q *pendingQueue) busy() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.draining || q.head < len(q.items)
+}
+
+// drainOne pops the oldest item and hands it to deliver, one drain at a time.
+// The queue stays busy until deliver returns, which may push the item back.
+func (q *pendingQueue) drainOne(deliver func(pendingItem)) {
+	q.drainMu.Lock()
+	defer q.drainMu.Unlock()
+
+	// Popping and marking the drain in one step leaves no moment in which the
+	// queue looks idle while it still holds the oldest message.
+	q.mu.Lock()
+	item, ok := q.popLocked()
+	q.draining = ok
+	q.mu.Unlock()
+	if !ok {
+		return
+	}
+	defer func() {
+		q.mu.Lock()
+		q.draining = false
+		q.mu.Unlock()
+	}()
+	deliver(item)
 }
