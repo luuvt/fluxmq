@@ -102,7 +102,7 @@ smoke trên cụm 3 node rồi mới commit/PR. Có 3 chỗ làm khác dự ki�
   - đã có: `go_*`, `process_*`, `cluster_nodes{healthy}`, `cluster_etcd_leader`, và theo từng group
     `raft_leader`, `raft_state`, `raft_term`, `raft_commit_index`, `raft_applied_index`,
     `raft_fsm_pending`, `raft_last_contact_seconds`, `raft_peers`;
-  - **chưa có:** `raft_apply_latency_seconds`, `etcd_request_duration_seconds` (cần đo trên đường gọi).
+  - **chưa có:** `raft_apply_latency_seconds`. `etcd_request_duration_seconds` có ở PR #24.
 - [x] MQTT:
   - `mqtt_qos0_dropped_total`;
   - `mqtt_qos_dropped_total`: với `inflight_overflow: 1` (prod), khi cả quota lẫn pending queue đều đầy,
@@ -370,6 +370,10 @@ không nhận lại client nào cho tới khi node khác restart (client không 
       3. Gộp đọc sub phiên cũ vào cùng Txn với claim (Then: OpGet sub) → bớt 1 round trip.
       Ước: ghi etcd mỗi lần kết nối lại 2–4 → 1 (claim), đọc ~4 → 0–1. Cần cho cả P4 (reconnect hàng
       loạt). Đo trước/sau bằng bench etcd 100K reconnect (P4).
+      **12-09 PR #24 (chưa merge):** metric `fluxmq_etcd_request_*` + gộp lượt gọi. Đo 5000 thiết bị:
+      clean 7 → 4 lượt/thiết bị (Range 3 → 1), persistent 6,33 → 5,70; chờ slot 905 → 440 s. Hướng 2
+      (ownerCache cho GetSessionOwner) BỎ: watch trễ → takeover nhầm owner cũ (comment trong code).
+      Còn lại mỗi lần kết nối lại (clean): Range owner + Txn claim + Txn sub + Txn release khi ngắt.
 
 **Xong khi.** Rolling 3 node trên testvm với 21 client service giả lập: 0 lỗi phía client ngoài retry;
 t13 không tăng trùng.
