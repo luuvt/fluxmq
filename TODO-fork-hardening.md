@@ -329,7 +329,7 @@ restore; bản cũ chạy trên data mới thì kẹt consumer, mất message im
 - [x] Proto cluster (gRPC giữa node): có `buf breaking` (đang có `proto-breaking`) — test cluster lẫn bản
       N-1/N: `rolling-upgrade.sh` chạy cụm lẫn bản suốt quá trình nâng, nằm trong chaos hằng đêm (PR #23,
       bản cũ = `CHAOS_OLD_REF`). 12-09 d3ec6e4 → 4d41c8165 PASS.
-- [x] (PR #29, chờ merge: cờ `-data-format-status` + mẫu trong docs upgrades, dùng chung mọi release) Mẫu manifest k8s trong `deployments/` có sẵn initContainer backup theo version (tổng quát hoá cái
+- [x] (PR #29 merged 12-10: cờ `-data-format-status` + mẫu trong docs upgrades, dùng chung mọi release) Mẫu manifest k8s trong `deployments/` có sẵn initContainer backup theo version (tổng quát hoá cái
       đang dùng ở deploy_aiot), bật bằng 1 biến.
 
 **Xong khi.** Thử chạy image cũ trên data mới → thoát với lỗi FORMAT; test cluster lẫn bản pass.
@@ -458,7 +458,7 @@ nginx TLS, `docker restart nginx` → rớt cùng lúc; đếm thời gian tới
 - [ ] (nhỏ) sysctl: `nf_conntrack_max`, fd, `tcp_mem`; ghi vào manifest/hướng dẫn node.
 - [ ] (vừa, bắt buộc từ ~150K) Nhiều IP nguồn nginx (`proxy_bind`) hoặc nhiều LB, hoặc broker tự
       terminate TLS và LB chỉ chuyển L4.
-- [x] (PR #28, chờ merge) Bỏ các vòng quét toàn bộ etcd theo chu kỳ (prune: 548b57e đã gom thành 2 range
+- [x] (PR #28 merged 12-10, chưa deploy) Bỏ các vòng quét toàn bộ etcd theo chu kỳ (prune: 548b57e đã gom thành 2 range
       read, nhưng vẫn quét hết mọi client).
 - [ ] (**lớn, đổi kiến trúc**) Không ghi session/subscription từng client lên etcd: giữ tại node, tìm chủ
       phiên bằng consistent hashing/gossip; etcd chỉ còn metadata cluster (cách EMQX/Mria tách).
@@ -506,6 +506,7 @@ Mỗi lần merge upstream absmach/fluxmq: ghi lại mục nào ở đây upstre
 mục nào fork làm nên gửi PR ngược (metrics Prometheus, trần unacked là ứng viên tốt).
 
 - 12-09: main d06270680 soak testvm ĐẠT (`~/work/s1209.sh` + rerun `s1209b.sh`: bench 50K, t13, t30×3, repro 20', soak 180', t2).
+- 12-10 00:47–00:58 +07: d06270680 ĐÃ deploy prod (3 node, nâng 2→1→0, 0 ERROR, RAM 191–319Mi so với 417–512Mi bản cũ). CHAOS_OLD_REF=d06270680. Main 462051026 (#28–#31) chưa deploy.
 - 12-09: PR #27 merge upstream đến b4f348c7a (#712–#722; auth callout thêm connection/protocol, topic giữ nguyên). 71 gói PASS.
 
 ## Test chập chờn đã biết
