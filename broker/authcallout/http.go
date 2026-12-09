@@ -27,6 +27,8 @@ type authnRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	Protocol string `json:"protocol"`
+	// Connection is omitted when the transport recorded no connection info.
+	Connection *connectionInfo `json:"connection,omitempty"`
 }
 
 type authnResponse struct {
@@ -40,6 +42,7 @@ type authzRequest struct {
 	ExternalID string `json:"external_id"`
 	Topic      string `json:"topic"`
 	Action     string `json:"action"`
+	Protocol   string `json:"protocol,omitempty"`
 }
 
 type authzResponse struct {
@@ -76,10 +79,11 @@ func NewHTTPClient(httpClient *http.Client, baseURL string, opts ...Option) *HTT
 // Authenticate calls the remote auth service's authenticate endpoint.
 func (c *HTTPClient) Authenticate(ctx context.Context, clientID, username, secret string) (*broker.AuthnResult, error) {
 	reqBody := authnRequest{
-		ClientID: clientID,
-		Username: username,
-		Password: secret,
-		Protocol: protocolToString(c.Protocol),
+		ClientID:   clientID,
+		Username:   username,
+		Password:   secret,
+		Protocol:   protocolToString(c.Protocol),
+		Connection: httpConnectionInfo(ctx),
 	}
 
 	var resp authnResponse
@@ -111,19 +115,20 @@ func (c *HTTPClient) Authenticate(ctx context.Context, clientID, username, secre
 
 // CanPublish calls the remote auth service's authorize endpoint for publish.
 func (c *HTTPClient) CanPublish(ctx context.Context, clientID string, topic string) bool {
-	return c.authorize(ctx, clientID, topic, "publish")
+	return c.authorize(ctx, clientID, topic, "publish", c.requestProtocol(ctx))
 }
 
 // CanSubscribe calls the remote auth service's authorize endpoint for subscribe.
 func (c *HTTPClient) CanSubscribe(ctx context.Context, clientID string, filter string) bool {
-	return c.authorize(ctx, clientID, filter, "subscribe")
+	return c.authorize(ctx, clientID, filter, "subscribe", c.requestProtocol(ctx))
 }
 
-func (c *HTTPClient) authorize(ctx context.Context, externalID, topic, action string) bool {
+func (c *HTTPClient) authorize(ctx context.Context, externalID, topic, action string, protocol Protocol) bool {
 	reqBody := authzRequest{
 		ExternalID: externalID,
 		Topic:      topic,
 		Action:     action,
+		Protocol:   protocolToString(protocol),
 	}
 
 	var resp authzResponse
@@ -196,6 +201,10 @@ func protocolToString(p authv1.Protocol) string {
 		return "amqp_1_0"
 	case authv1.Protocol_PROTOCOL_AMQP_0_9_1:
 		return "amqp_0_9_1"
+	case authv1.Protocol_PROTOCOL_HTTP:
+		return "http"
+	case authv1.Protocol_PROTOCOL_COAP:
+		return "coap"
 	default:
 		return ""
 	}

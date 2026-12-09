@@ -1220,6 +1220,7 @@ func main() {
 			ProtocolVersion:      protocolVersionForMode(slot.cfg.Protocol),
 			MaxPacketSize:        maxMQTTPacketSize(cfg.Broker.MaxMessageSize),
 			RequireMQTTTwoFactor: slot.name == listenerMTLS,
+			Listener:             "mqtt.tcp." + slot.name,
 			Logger:               logger,
 		}
 		tcpCfg.IPRateLimiter = rateLimitManager
@@ -1268,6 +1269,7 @@ func main() {
 			WriteTimeout:         slot.cfg.WriteTimeout,
 			MaxConnections:       slot.cfg.MaxConnections,
 			RequireMQTTTwoFactor: slot.name == listenerMTLS,
+			Listener:             "mqtt.websocket." + slot.name,
 		}
 		wsCfg.IPRateLimiter = rateLimitManager
 
