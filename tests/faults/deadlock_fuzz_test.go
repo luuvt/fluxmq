@@ -162,6 +162,37 @@ func (p *peer) publishQoS(qos byte, topic, payload string, retain bool) (<-chan 
 	return done, err
 }
 
+// probe sends a QoS 0 message, which needs no acknowledgement.
+func (p *peer) probe(topic, payload string) error {
+	return p.send(&v5.Publish{
+		FixedHeader: packets.FixedHeader{PacketType: packets.PublishType},
+		TopicName:   topic,
+		Payload:     []byte(payload),
+	})
+}
+
+// awaitRoutes waits until each subscription is routed from its publisher's
+// node. A subscription reaches the other nodes through an etcd watch after its
+// SUBACK, so a publish right after the SUBACK can miss it.
+func awaitRoutes(peers []*peer, topic func(int) string, subscribesTo [][]int) error {
+	deadline := time.Now().Add(deadlockWait)
+	for i, sub := range peers {
+		for _, j := range subscribesTo[i] {
+			payload := fmt.Sprintf("probe-%d-%d", j, i)
+			for sub.count(payload) == 0 {
+				if time.Now().After(deadline) {
+					return fmt.Errorf("client %d: no route from client %d within %v", i, j, deadlockWait)
+				}
+				if err := peers[j].probe(topic(j), payload); err != nil {
+					return fmt.Errorf("client %d probe: %w", j, err)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+	}
+	return nil
+}
+
 func (p *peer) ping() error {
 	if err := p.send(&v5.PingReq{FixedHeader: packets.FixedHeader{PacketType: packets.PingReqType}}); err != nil {
 		return err
@@ -266,6 +297,12 @@ func (sc scenario) runAcross(tb testing.TB, addrs []string) error {
 		}
 		if err := p.subscribeQoS(sc.subscribeQoS[i], filters...); err != nil {
 			return fmt.Errorf("client %d: %w", i, err)
+		}
+	}
+
+	if len(addrs) > 1 {
+		if err := awaitRoutes(peers, topic, sc.subscribesTo); err != nil {
+			return err
 		}
 	}
 
