@@ -89,6 +89,20 @@ type sendItem struct {
 // to coalesce multiple packets into fewer syscalls.
 const sendBufSize = 32 * 1024
 
+// sendBufPool lends send buffers to busy connections; an idle one holds none.
+var sendBufPool = sync.Pool{New: func() any { return bufio.NewWriterSize(nil, sendBufSize) }}
+
+func acquireSendBuf(dst io.Writer) *bufio.Writer {
+	w := sendBufPool.Get().(*bufio.Writer)
+	w.Reset(dst)
+	return w
+}
+
+func releaseSendBuf(w *bufio.Writer) {
+	w.Reset(nil) // drops unflushed bytes and the socket reference
+	sendBufPool.Put(w)
+}
+
 // connection wraps a net.Conn and provides MQTT packet-level I/O with state management.
 type connection struct {
 	conn net.Conn
@@ -97,15 +111,15 @@ type connection struct {
 	// configured. Built once so the write path never allocates.
 	sock    io.Writer
 	reader  io.Reader
-	pr      packetReader  // reused by ReadPacket; only the read goroutine touches it
-	writer  *bufio.Writer // buffered writer for sendLoop; nil in sync mode
-	version int           // 0 = unknown, 3/4 = v3.1/v3.1.1, 5 = v5
+	pr      packetReader // reused by ReadPacket; only the read goroutine touches it
+	version int          // 0 = unknown, 3/4 = v3.1/v3.1.1, 5 = v5
 
 	mu sync.RWMutex
 
 	sendMu           sync.Mutex
-	controlCh        chan sendItem
-	dataCh           chan sendItem
+	control          *sendQueue // nil in sync mode
+	data             *sendQueue
+	ready            chan struct{} // signalled when either queue gains an item
 	closeCh          chan struct{}
 	closeOnce        sync.Once
 	socketClosed     chan struct{}
@@ -182,7 +196,7 @@ func SlowConsumer(conn any) bool {
 // noteAccepted ends the full streak once the queue has drained to half. A
 // reader that frees one slot at a time stays in it.
 func (c *connection) noteAccepted() {
-	if c.slowTimeout > 0 && c.fullSince.Load() != 0 && len(c.dataCh) <= cap(c.dataCh)/2 {
+	if c.slowTimeout > 0 && c.fullSince.Load() != 0 && c.data.len() <= c.data.max/2 {
 		c.fullSince.Store(0)
 	}
 }
@@ -213,7 +227,7 @@ func (c *connection) noteFull() bool {
 	if time.Duration(now-since) < c.slowTimeout {
 		return false
 	}
-	if done := c.dequeued.Load(); done-c.streakBase.Load() >= uint64(cap(c.dataCh)) {
+	if done := c.dequeued.Load(); done-c.streakBase.Load() >= uint64(c.data.max) {
 		// Progressing: start a new window.
 		c.streakBase.Store(done)
 		c.fullSince.Store(now)
@@ -300,11 +314,11 @@ func NewConnectionWithVersion(conn net.Conn, queueSize int, disconnectOnFull boo
 		if controlCap < 1 {
 			controlCap = 1
 		}
-		c.controlCh = make(chan sendItem, controlCap)
-		c.dataCh = make(chan sendItem, queueSize)
+		c.ready = make(chan struct{}, 1)
+		c.control = newSendQueue(controlCap, c.ready)
+		c.data = newSendQueue(queueSize, c.ready)
 		c.closeCh = make(chan struct{})
 		c.socketClosed = make(chan struct{})
-		c.writer = bufio.NewWriterSize(c.sock, sendBufSize)
 
 		go c.sendLoop()
 	}
@@ -358,7 +372,7 @@ func (c *connection) WriteControlPacket(pkt packets.ControlPacket, onSent func()
 		return ErrCannotEncodeNilPacket
 	}
 
-	if c.controlCh == nil {
+	if c.control == nil {
 		return c.writeSync(pkt, onSent)
 	}
 
@@ -367,13 +381,25 @@ func (c *connection) WriteControlPacket(pkt packets.ControlPacket, onSent func()
 		return net.ErrClosed
 	}
 
-	item := sendItem{pkt: pkt, onSent: onSent}
-	select {
-	case c.controlCh <- item:
-		return nil
-	case <-c.closeCh:
-		pkt.Release()
-		return net.ErrClosed
+	return c.push(c.control, sendItem{pkt: pkt, onSent: onSent}, false)
+}
+
+// push queues item, waiting for room until the connection closes. A data
+// item that is accepted may end a slow-consumer streak.
+func (c *connection) push(q *sendQueue, item sendItem, data bool) error {
+	for {
+		if q.tryPush(item) {
+			if data {
+				c.noteAccepted()
+			}
+			return nil
+		}
+		select {
+		case <-q.space:
+		case <-c.closeCh:
+			item.pkt.Release()
+			return net.ErrClosed
+		}
 	}
 }
 
@@ -382,7 +408,7 @@ func (c *connection) WriteDataPacket(pkt packets.ControlPacket, onSent func()) e
 		return ErrCannotEncodeNilPacket
 	}
 
-	if c.dataCh == nil {
+	if c.data == nil {
 		return c.writeSync(pkt, onSent)
 	}
 
@@ -393,29 +419,20 @@ func (c *connection) WriteDataPacket(pkt packets.ControlPacket, onSent func()) e
 
 	item := sendItem{pkt: pkt, onSent: onSent}
 	if c.disconnectOnFull {
-		select {
-		case c.dataCh <- item:
+		if c.data.tryPush(item) {
 			c.noteAccepted()
 			return nil
-		case <-c.closeCh:
+		}
+		if c.closed.Load() {
 			pkt.Release()
 			return net.ErrClosed
-		default:
-			c.markClosed()
-			c.closeSocket()
-			pkt.Release()
-			return ErrSendQueueFull
 		}
-	}
-
-	select {
-	case c.dataCh <- item:
-		c.noteAccepted()
-		return nil
-	case <-c.closeCh:
+		c.markClosed()
+		c.closeSocket()
 		pkt.Release()
-		return net.ErrClosed
+		return ErrSendQueueFull
 	}
+	return c.push(c.data, item, true)
 }
 
 func (c *connection) TryWriteDataPacket(pkt packets.ControlPacket, onSent func()) error {
@@ -423,7 +440,7 @@ func (c *connection) TryWriteDataPacket(pkt packets.ControlPacket, onSent func()
 		return ErrCannotEncodeNilPacket
 	}
 
-	if c.dataCh == nil {
+	if c.data == nil {
 		return c.writeSync(pkt, onSent)
 	}
 
@@ -432,26 +449,23 @@ func (c *connection) TryWriteDataPacket(pkt packets.ControlPacket, onSent func()
 		return net.ErrClosed
 	}
 
-	item := sendItem{pkt: pkt, onSent: onSent}
-	select {
-	case c.dataCh <- item:
+	if c.data.tryPush(sendItem{pkt: pkt, onSent: onSent}) {
 		c.noteAccepted()
 		return nil
-	case <-c.closeCh:
-		pkt.Release()
+	}
+	pkt.Release()
+	if c.closed.Load() {
 		return net.ErrClosed
-	default:
-		pkt.Release()
-		if c.disconnectOnFull {
-			c.markClosed()
-			c.closeSocket()
-			return ErrSendQueueFull
-		}
-		if c.noteFull() {
-			return ErrSlowConsumer
-		}
+	}
+	if c.disconnectOnFull {
+		c.markClosed()
+		c.closeSocket()
 		return ErrSendQueueFull
 	}
+	if c.noteFull() {
+		return ErrSlowConsumer
+	}
+	return ErrSendQueueFull
 }
 
 func (c *connection) writeSync(pkt packets.ControlPacket, onSent func()) error {
@@ -487,44 +501,53 @@ func (c *connection) writeSync(pkt packets.ControlPacket, onSent func()) error {
 func (c *connection) sendLoop() {
 	defer c.closeSocket()
 	defer c.drainSendQueues()
-	w := c.writer
+	// w is borrowed from sendBufPool while there is work and returned before
+	// the loop blocks idle, so an idle connection holds no send buffer.
+	var w *bufio.Writer
+	defer func() {
+		if w != nil {
+			releaseSendBuf(w)
+		}
+	}()
 	// Reusable slice for onSent callbacks; fired after flush.
 	var pending []func()
 
 	for {
+		if w == nil {
+			w = acquireSendBuf(c.sock)
+		}
 		didWork := false
 
 		// Phase 1: Drain pending control packets (up to burst limit).
 		controlCount := 0
-		for draining := true; draining && controlCount < controlBurst; {
-			select {
-			case <-c.closeCh:
+		for controlCount < controlBurst {
+			if c.closed.Load() {
 				c.drainControlOnClose(w, &pending)
 				return
-			case item := <-c.controlCh:
-				if !c.doPack(w, item, &pending) {
-					return
-				}
-				didWork = true
-				controlCount++
-			default:
-				draining = false
 			}
+			item, ok := c.control.tryPop()
+			if !ok {
+				break
+			}
+			if !c.doPack(w, item, &pending) {
+				return
+			}
+			didWork = true
+			controlCount++
 		}
 
 		// Phase 2: Process one data packet to prevent starvation.
 		if controlCount == controlBurst {
-			select {
-			case <-c.closeCh:
+			if c.closed.Load() {
 				c.drainControlOnClose(w, &pending)
 				return
-			case item := <-c.dataCh:
+			}
+			if item, ok := c.data.tryPop(); ok {
 				c.noteDequeued()
 				if !c.doPack(w, item, &pending) {
 					return
 				}
 				didWork = true
-			default:
 			}
 			if !c.flushAndNotify(w, &pending) {
 				return
@@ -532,36 +555,32 @@ func (c *connection) sendLoop() {
 			continue
 		}
 
-		// Phase 3: Re-check control channel, then pack at most one data packet.
+		// Phase 3: Re-check the control queue, then pack at most one data packet.
 		// This prevents speculative packing of multiple data packets ahead of
 		// control packets that arrive while the socket is blocked.
 		packedData := false
 		for {
-			select {
-			case item := <-c.controlCh:
+			if item, ok := c.control.tryPop(); ok {
 				if !c.doPack(w, item, &pending) {
 					return
 				}
 				didWork = true
 				continue
-			default:
 			}
 			if packedData {
-				goto flush
+				break
 			}
-			select {
-			case item := <-c.dataCh:
-				c.noteDequeued()
-				if !c.doPack(w, item, &pending) {
-					return
-				}
-				didWork = true
-				packedData = true
-			default:
-				goto flush
+			item, ok := c.data.tryPop()
+			if !ok {
+				break
 			}
+			c.noteDequeued()
+			if !c.doPack(w, item, &pending) {
+				return
+			}
+			didWork = true
+			packedData = true
 		}
-	flush:
 		if !c.flushAndNotify(w, &pending) {
 			return
 		}
@@ -571,20 +590,33 @@ func (c *connection) sendLoop() {
 			continue
 		}
 
-		// Phase 4: Block until the next item arrives.
+		// Phase 4: Block until the next item arrives. The last flush emptied w.
+		releaseSendBuf(w)
+		w = nil
 		select {
 		case <-c.closeCh:
+			w = acquireSendBuf(c.sock)
 			c.drainControlOnClose(w, &pending)
 			return
-		case item := <-c.controlCh:
-			if !c.doPack(w, item, &pending) {
-				return
+		case <-c.ready:
+		}
+		if c.closed.Load() {
+			w = acquireSendBuf(c.sock)
+			c.drainControlOnClose(w, &pending)
+			return
+		}
+		item, ok := c.control.tryPop()
+		if !ok {
+			if item, ok = c.data.tryPop(); ok {
+				c.noteDequeued()
 			}
-		case item := <-c.dataCh:
-			c.noteDequeued()
-			if !c.doPack(w, item, &pending) {
-				return
-			}
+		}
+		if !ok {
+			continue // a stale signal; the queues were already drained
+		}
+		w = acquireSendBuf(c.sock)
+		if !c.doPack(w, item, &pending) {
+			return
 		}
 		// Flush immediately after a blocking receive. This preserves control
 		// priority: once one item is taken from an idle loop, we write it out
@@ -603,13 +635,12 @@ func (c *connection) sendLoop() {
 // is cut off by the timer Close arms, which fails the blocked write.
 func (c *connection) drainControlOnClose(w *bufio.Writer, pending *[]func()) {
 	for {
-		select {
-		case item := <-c.controlCh:
-			if !c.doPack(w, item, pending) {
-				return
-			}
-		default:
+		item, ok := c.control.tryPop()
+		if !ok {
 			c.flushAndNotify(w, pending)
+			return
+		}
+		if !c.doPack(w, item, pending) {
 			return
 		}
 	}
@@ -629,18 +660,13 @@ func (c *connection) closeSocket() {
 
 // drainSendQueues releases packets left queued when the send loop exits, so a
 // torn-down connection returns its pooled packets and payload buffers instead
-// of stranding them in the channels. A producer that wins the race against
+// of stranding them in the queues. A producer that wins the race against
 // markClosed can still enqueue after this runs; that packet is simply collected
 // by the GC rather than pooled.
 func (c *connection) drainSendQueues() {
-	for {
-		select {
-		case item := <-c.controlCh:
+	for _, q := range []*sendQueue{c.control, c.data} {
+		for item, ok := q.tryPop(); ok; item, ok = q.tryPop() {
 			item.pkt.Release()
-		case item := <-c.dataCh:
-			item.pkt.Release()
-		default:
-			return
 		}
 	}
 }
@@ -719,7 +745,7 @@ func (c *connection) Write(b []byte) (n int, err error) {
 // drain is bounded by closeDrainTimeout, after which the socket is closed
 // regardless.
 func (c *connection) Close() error {
-	if c.controlCh == nil {
+	if c.control == nil {
 		c.markClosed()
 		return c.conn.Close()
 	}
