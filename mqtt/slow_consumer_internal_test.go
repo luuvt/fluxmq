@@ -10,7 +10,7 @@ import (
 )
 
 func TestSlowConsumerStreak(t *testing.T) {
-	c := &connection{data: newSendQueue(4, make(chan struct{}, 1)), slowTimeout: time.Hour}
+	c := &connection{data: newSendQueue(4, func() {}), slowTimeout: time.Hour}
 
 	fill := func(n int) {
 		for _, ok := c.data.tryPop(); ok; _, ok = c.data.tryPop() {

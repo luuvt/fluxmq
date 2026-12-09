@@ -18,7 +18,7 @@ func item(id uint16) sendItem {
 func idOf(it sendItem) uint16 { return it.pkt.(*v3.PubAck).ID }
 
 func TestSendQueueFIFOAcrossGrowthAndWrap(t *testing.T) {
-	q := newSendQueue(100, make(chan struct{}, 1))
+	q := newSendQueue(100, func() {})
 	next, want := uint16(0), uint16(0)
 	// Interleave pushes and pops so the ring wraps before and after each growth.
 	for round := 1; round <= 40; round++ {
@@ -52,7 +52,7 @@ func TestSendQueueFIFOAcrossGrowthAndWrap(t *testing.T) {
 
 func TestSendQueueBound(t *testing.T) {
 	for _, limit := range []int{1, 3, 8, 9, 1000} {
-		q := newSendQueue(limit, make(chan struct{}, 1))
+		q := newSendQueue(limit, func() {})
 		for i := range limit {
 			if !q.tryPush(item(uint16(i))) {
 				t.Fatalf("max %d: push %d refused", limit, i)
@@ -71,7 +71,7 @@ func TestSendQueueBound(t *testing.T) {
 }
 
 func TestSendQueueStorage(t *testing.T) {
-	q := newSendQueue(1000, make(chan struct{}, 1))
+	q := newSendQueue(1000, func() {})
 	if q.buf != nil {
 		t.Fatal("an unused queue allocated storage")
 	}
@@ -99,12 +99,12 @@ func TestSendQueueStorage(t *testing.T) {
 
 func TestSendQueueSignals(t *testing.T) {
 	ready := make(chan struct{}, 1)
-	q := newSendQueue(2, ready)
+	q := newSendQueue(2, func() { signal(ready) })
 	q.tryPush(item(1))
 	select {
 	case <-ready:
 	default:
-		t.Fatal("push did not signal ready")
+		t.Fatal("push did not wake the sender")
 	}
 	select {
 	case <-q.space: // room remained, so the wakeup was passed on
@@ -131,7 +131,7 @@ func TestSendQueueSignals(t *testing.T) {
 func TestSendQueueBlockedProducers(t *testing.T) {
 	const producers, perProducer = 8, 2000
 	ready := make(chan struct{}, 1)
-	q := newSendQueue(3, ready)
+	q := newSendQueue(3, func() { signal(ready) })
 	stop := make(chan struct{})
 
 	var wg sync.WaitGroup

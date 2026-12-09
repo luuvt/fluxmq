@@ -14,20 +14,20 @@ const (
 // grows with use up to max and is dropped once it drains, so an idle
 // connection holds a few slots instead of a full queue's worth.
 //
-// Producers wait on space and the send loop waits on the connection's ready
-// channel; both carry at most one pending signal.
+// Producers wait on space, which carries at most one pending signal; a push
+// calls wake so the connection can start its send loop.
 type sendQueue struct {
 	mu    sync.Mutex
 	buf   []sendItem // ring; len(buf) is the current storage
 	head  int
 	n     int
 	max   int
-	ready chan struct{} // shared with the other queue of the connection
+	wake  func() // called after every push
 	space chan struct{}
 }
 
-func newSendQueue(max int, ready chan struct{}) *sendQueue {
-	return &sendQueue{max: max, ready: ready, space: make(chan struct{}, 1)}
+func newSendQueue(max int, wake func()) *sendQueue {
+	return &sendQueue{max: max, wake: wake, space: make(chan struct{}, 1)}
 }
 
 // tryPush appends item unless the queue holds max items.
@@ -45,7 +45,7 @@ func (q *sendQueue) tryPush(item sendItem) bool {
 	room := q.n < q.max
 	q.mu.Unlock()
 
-	signal(q.ready)
+	q.wake()
 	if room {
 		signal(q.space) // pass the wakeup on to another waiting producer
 	}

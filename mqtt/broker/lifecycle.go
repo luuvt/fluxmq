@@ -19,6 +19,23 @@ import (
 // retryCheckInterval is how often we check for expired inflight messages.
 const retryCheckInterval = 1 * time.Second
 
+// idleRetryCheckInterval bounds the read wait while nothing is in flight.
+const idleRetryCheckInterval = 10 * time.Second
+
+// readWait is how long the read loop may block before its next retry or
+// keep-alive check: 1s while messages are in flight, longer when idle.
+func readWait(s *session.Session, keepAlive time.Duration, lastActivity time.Time) time.Duration {
+	wait := retryCheckInterval
+	if !s.HasInflight() {
+		wait = idleRetryCheckInterval
+	}
+	if keepAlive > 0 {
+		left := time.Until(lastActivity.Add(keepAlive + keepAlive/2))
+		wait = min(wait, max(left, time.Millisecond))
+	}
+	return wait
+}
+
 // runSession runs the main packet loop for a session using a protocolHandler.
 // It handles both packet reading and message retry checking in a single goroutine
 // by using short read deadlines and processing retries on timeout.
@@ -40,13 +57,11 @@ func (b *Broker) runSession(ctx context.Context, handler protocolHandler, s *ses
 	lastRetryCheck := time.Now()
 
 	for {
-		// Calculate read deadline: minimum of keep-alive and retry check interval
-		// This allows us to check retries periodically while respecting keep-alive
-		readTimeout := retryCheckInterval
-		if keepAlive > 0 && keepAlive < readTimeout {
-			readTimeout = keepAlive
+		wait := readWait(s, keepAlive, lastActivity)
+		conn.SetReadDeadline(time.Now().Add(wait)) //nolint:errcheck // fails only on closed connection
+		if wait > retryCheckInterval && b.shuttingDown.Load() {
+			conn.SetReadDeadline(time.Now()) //nolint:errcheck // Shutdown's wakeup may have come before this deadline
 		}
-		conn.SetReadDeadline(time.Now().Add(readTimeout)) //nolint:errcheck // fails only on closed connection
 
 		// Read from this goroutine's own connection, not s.conn. A local
 		// takeover may have swapped s.conn to a newer connection; reading our
@@ -199,6 +214,7 @@ func (b *Broker) deliverBacklog(ctx context.Context, s *session.Session, conn co
 // nodes; sessions whose clients are already gone do not delay it.
 func (b *Broker) Shutdown(ctx context.Context, drainTimeout time.Duration) error {
 	b.shuttingDown.Store(true)
+	b.wakeReaders()
 
 	b.telemetry.logger.Info("Starting shutdown", "drain_timeout", drainTimeout)
 
@@ -229,6 +245,15 @@ func (b *Broker) Shutdown(ctx context.Context, drainTimeout time.Duration) error
 			b.telemetry.logger.Info("Waiting for sessions to drain", "remaining", count)
 		}
 	}
+}
+
+// wakeReaders ends every pending read so idle read loops see shuttingDown.
+func (b *Broker) wakeReaders() {
+	b.sessionsMap.ForEach(func(s *session.Session) {
+		if c := s.Conn(); c != nil {
+			c.SetReadDeadline(time.Now()) //nolint:errcheck // fails only on closed connection
+		}
+	})
 }
 
 // connectedSessionCount is how many sessions still have a client attached.
