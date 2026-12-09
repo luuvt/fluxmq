@@ -261,9 +261,9 @@ testvm: RAM broker phẳng, consumer bị chặn/đóng đúng cấu hình, các
 - [x] (#13, 610dc7ed2: hàng đợi gửi lớn dần) `max_send_queue_size 1000`: ĐÃ XÁC NHẬN (rà P0-2, M3) kênh `dataCh`+`controlCh` cấp sẵn 1250 ×
       24 B ≈ 30 KB/conn. Đổi sang hàng đợi tăng dần (slice/ring + cond hoặc kênh nhỏ + overflow) giữ nguyên
       ngữ nghĩa chặn/ErrSendQueueFull; đo lại heap/conn ở 20K idle.
-- [ ] Session/subscription: intern chuỗi topic/clientid lặp lại; xem lại cấu trúc lưu subscription
+- [ ] (12-10: chưa làm, cần heap profile 100K trước — RAM đã 24–40 KiB/conn) Session/subscription: intern chuỗi topic/clientid lặp lại; xem lại cấu trúc lưu subscription
       wildcard của loa (mỗi loa vài topic giống mẫu).
-- [ ] Cân nhắc `GOGC`/`GOMEMLIMIT` mặc định trong Dockerfile/manifest theo kết quả đo (09-28: GOMEMLIMIT
+- [x] (PR #33, 12-10: tự đặt 85% memory.max cgroup khi chưa có GOMEMLIMIT; không đặt cứng trong Dockerfile) Cân nhắc `GOGC`/`GOMEMLIMIT` mặc định trong Dockerfile/manifest theo kết quả đo (09-28: GOMEMLIMIT
       sát limit làm GC dày → CPU cao).
 
 **Xong khi.** Conn idle ≤ 30 KB (đo `heap_inuse / conn` ở 20K); bench 50K qua nginx pass với 2 GiB/node;
@@ -356,7 +356,7 @@ không nhận lại client nào cho tới khi node khác restart (client không 
 - [x] Health `/livez` + `/readyz` (PR #10). Prod đang dùng `/ready` cho cả liveness → đổi khi deploy.
 - [x] Cân bằng lại kết nối: `cluster.rebalance` (PR #11, mặc định tắt). testvm: node restart từ 0 lên
       819/1091/1090 sau 2 vòng, 0 lỗi thiết bị.
-- [ ] (hoãn) Drain khi SIGTERM (trong `terminationGracePeriodSeconds 30`):
+- [~] Drain khi SIGTERM (trong `terminationGracePeriodSeconds 30`) — PR #34 (12-10): bước 3 giãn nhịp ngắt trong drain_timeout/2, ≥1000/s (≤1000 kết nối như cũ); bước 1/2/4 chưa làm:
   1. ngừng nhận kết nối mới, báo readiness = false;
   2. chuyển quyền sở hữu consumer group/raft leader sang node khác (leadership transfer);
   3. MQTT 5: gửi DISCONNECT reason 0x9C (use another server) / 0x8B (server shutting down);
@@ -454,8 +454,8 @@ nginx TLS, `docker restart nginx` → rớt cùng lúc; đếm thời gian tới
    thể +1–2 GB/node ở 1M. 2M goroutine → GC quét stack nặng (giống CPU node1 bench 50K).
 
 **Việc.**
-- [ ] (nhỏ) Chứng chỉ ECDSA + TLS session resumption cho cổng thiết bị.
-- [ ] (nhỏ) sysctl: `nf_conntrack_max`, fd, `tcp_mem`; ghi vào manifest/hướng dẫn node.
+- [ ] ~~(nhỏ) Chứng chỉ ECDSA + TLS session resumption cho cổng thiết bị.~~ 12-10: resumption ĐÃ bật sẵn ở nginx (cache+ticket 4h); ECDSA không làm khi chưa rõ firmware có ghim cert RSA (deploy_aiot docs/SCALE-connection-limits.md).
+- [x] (nhỏ) sysctl: `nf_conntrack_max`, fd, `tcp_mem`; ghi vào manifest/hướng dẫn node. — 12-10 đo prod, hướng dẫn theo ngưỡng ở deploy_aiot docs/SCALE-connection-limits.md (nhánh docs/scale-kernel-limits); sysctl net.* theo netns → đặt trong pod; trần đầu tiên là nginx worker_connections ~40K.
 - [ ] (vừa, bắt buộc từ ~150K) Nhiều IP nguồn nginx (`proxy_bind`) hoặc nhiều LB, hoặc broker tự
       terminate TLS và LB chỉ chuyển L4.
 - [x] (PR #28 merged 12-10, chưa deploy) Bỏ các vòng quét toàn bộ etcd theo chu kỳ (prune: 548b57e đã gom thành 2 range
