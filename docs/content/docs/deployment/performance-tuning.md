@@ -63,19 +63,20 @@ Leave both unset. Suitable for development, testing, and low-throughput deployme
 
 ## Sizing Memory for Connections
 
-Measured on a three-node cluster behind an nginx TLS proxy, with MQTT
-`session.max_send_queue_size: 1000` (asynchronous send queues):
+Measured on an 8-CPU test VM, MQTT `session.max_send_queue_size: 1000`,
+devices reporting every 30 s:
 
-| Per node                                   | Resident memory |
-| ------------------------------------------ | --------------- |
-| Fixed: Badger memtable arena, Raft, etcd   | ~250–300 MiB    |
-| Each idle connection                       | ~35 KiB         |
-| Each connection with light traffic         | ~65–75 KiB      |
+| Setup                                             | Resident memory per node                 |
+| ------------------------------------------------- | ---------------------------------------- |
+| Fixed: Badger memtable arena, Raft, etcd          | ~250–300 MiB                             |
+| One node, 100,000 idle connections (keepalive 60 s) | 2.4 GiB (~24 KiB each), one goroutine per connection |
+| Three nodes, 100,000 devices (~33,300 each)       | 1.55–1.6 GiB (~40 KiB each)              |
 
-For example, 50,000 devices spread over three nodes (about 16,700 each,
-one message every 30 s) held 1.2–1.35 GiB per node. Size a node as roughly
-`300 MiB + 75 KiB × connections`, then set the container limit about 40%
-above that and `GOMEMLIMIT` to 80% of the container limit.
+A cluster node costs more per connection than a single node: every node
+caches all session owners and subscriptions from etcd. Size a node as
+roughly `300 MiB + 45 KiB × connections`, then set the container limit about
+40% above that and `GOMEMLIMIT` to 80% of the container limit. A reconnect
+storm adds about 25% for a few minutes (1.6 → 2.0 GiB per node above).
 
 Keep that headroom. With `GOMEMLIMIT` close to the working set the runtime
 collects almost continuously: a node carrying AMQP consumers at 50,000

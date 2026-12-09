@@ -42,6 +42,31 @@ Production readiness is workload-dependent. Use the benchmark suites in `benchma
 - Measure with production-like TLS settings if TLS is enabled in production.
 - For Go runtime and GC tuning (`GOGC`, `GOMEMLIMIT`), see [Performance Tuning](/deployment/performance-tuning).
 
+### Kernel limits for many connections
+
+Each device holds one socket on the broker and, behind a TCP or TLS proxy,
+two on the proxy host. Check these before passing ~100,000 devices:
+
+| Limit | Why | Starting point |
+| ----- | --- | -------------- |
+| `nofile` (broker and proxy) | One descriptor per connection; the proxy needs two. | ≥ 2 × devices per process |
+| `net.netfilter.nf_conntrack_max` | Each device takes two entries through a proxy (device → proxy, proxy → broker). A full table drops packets silently. The default 262,144 fills at ~130,000 devices. | ≥ 4 × devices on the host |
+| `net.ipv4.ip_local_port_range` | A proxy reaches one broker `ip:port` from one source IP with at most ~28,000 ports by default. | Widen the range, give the proxy several source IPs (`proxy_bind`), or add broker listeners |
+| `net.core.somaxconn`, listener backlog | A reconnect storm queues thousands of SYNs at once. | 4096 or more |
+| `net.ipv4.tcp_mem`, socket buffers | Idle IoT sockets need little buffer; defaults sized for bulk transfer waste memory at scale. | Measure under load before changing |
+
+Keep broker and proxy ports out of `ip_local_port_range`, or a burst of
+outgoing connections can hold a port a container needs to bind on restart.
+
+### Reconnect storms
+
+In a cluster every MQTT CONNECT makes 3–4 etcd calls (session owner check,
+ownership claim, subscriptions). On an 8-CPU test VM with three nodes, etcd
+sustained about 1,900 calls/s, roughly 600 new sessions/s for the whole
+cluster: 100,000 devices took 4–5 minutes to come back after all dropped at
+once. Clients should reconnect with exponential backoff and random jitter so
+a network blip does not turn into a synchronized storm.
+
 ## Cluster Scaling
 
 - Clustering spreads sessions and subscriptions across nodes but requires etcd coordination.
