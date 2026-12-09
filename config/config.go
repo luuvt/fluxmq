@@ -792,6 +792,8 @@ type AMQP091Config struct {
 	// other; new configurations should use Local.
 	Internal AMQP091ListenerConfig `yaml:"internal"`
 	Service  AMQP091ListenerConfig `yaml:"service"`
+	// UnackedTimeout closes a channel whose queue delivery stays unacked longer (RabbitMQ consumer_timeout); 0 = off.
+	UnackedTimeout time.Duration `yaml:"unacked_timeout"`
 }
 
 // LocalListeners returns every configured local-principal listener with the
@@ -1873,6 +1875,10 @@ func (c *Config) Validate() error {
 		{name: listenerNameLocal, cfg: c.Server.AMQP091.Local, requireClientAuth: true, requireExactClientAuth: true},
 		{name: listenerNameInternal, cfg: c.Server.AMQP091.Internal, requireClientAuth: true, requireExactClientAuth: true},
 		{name: listenerNameService, cfg: c.Server.AMQP091.Service, requireClientAuth: true, requireExactClientAuth: true},
+	}
+
+	if t := c.Server.AMQP091.UnackedTimeout; t != 0 && t < time.Second {
+		return fmt.Errorf("server.amqp091.unacked_timeout must be 0 (off) or at least 1s")
 	}
 
 	for _, slot := range amqp091Slots {

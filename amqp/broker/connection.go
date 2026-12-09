@@ -325,6 +325,9 @@ func (c *Connection) run() error {
 		go c.heartbeatSender()
 		go c.heartbeatMonitor()
 	}
+	if timeout := c.broker.unackedTimeout; timeout > 0 {
+		go c.unackedTimeoutMonitor(timeout)
+	}
 
 	return c.processFrames()
 }

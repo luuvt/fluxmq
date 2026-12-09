@@ -63,6 +63,7 @@ type Broker struct {
 	cluster             cluster.Cluster
 	crossDeliver        corebroker.CrossDeliverFunc
 	routePublishTimeout time.Duration
+	unackedTimeout      time.Duration // 0 = off; see SetUnackedTimeout
 	durableAppends      durableAppendLimiter
 	stats               *Stats
 	logger              *slog.Logger
@@ -146,6 +147,11 @@ func (b *Broker) SetRouter(r *router.TrieRouter) {
 // SetRoutePublishTimeout sets the timeout for cross-cluster publish routing.
 func (b *Broker) SetRoutePublishTimeout(d time.Duration) {
 	b.routePublishTimeout = d
+}
+
+// SetUnackedTimeout closes a channel whose queue delivery stays unacked longer than d; 0 disables, new connections only.
+func (b *Broker) SetUnackedTimeout(d time.Duration) {
+	b.unackedTimeout = d
 }
 
 // HandleConnection handles a new raw TCP connection through the full AMQP 0.9.1 lifecycle.

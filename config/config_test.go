@@ -995,3 +995,25 @@ func TestValidateRejectsMalformedQueueTopicFilters(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateAMQP091UnackedTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		timeout time.Duration
+		ok      bool
+	}{
+		{0, true},
+		{time.Second, true},
+		{30 * time.Minute, true},
+		{500 * time.Millisecond, false},
+		{-time.Second, false},
+	} {
+		cfg := Default()
+		cfg.Server.AMQP091.UnackedTimeout = tc.timeout
+		err := cfg.Validate()
+		if tc.ok {
+			require.NoError(t, err, tc.timeout)
+		} else {
+			require.ErrorContains(t, err, "server.amqp091.unacked_timeout", tc.timeout)
+		}
+	}
+}

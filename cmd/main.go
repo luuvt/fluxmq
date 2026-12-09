@@ -1169,6 +1169,7 @@ func main() {
 	amqpBroker.SetRoutePublishTimeout(cfg.Cluster.Transport.RoutePublishTimeout)
 	amqp091Broker.SetCluster(cl)
 	amqp091Broker.SetRoutePublishTimeout(cfg.Cluster.Transport.RoutePublishTimeout)
+	amqp091Broker.SetUnackedTimeout(cfg.Server.AMQP091.UnackedTimeout)
 
 	// Set message handler and forward publish handler on cluster if it's an etcd cluster
 	if etcdCluster != nil {

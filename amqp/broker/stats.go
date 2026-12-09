@@ -38,6 +38,7 @@ type Stats struct {
 	localForcedDisconnects atomic.Uint64
 	localPublishTimeouts   atomic.Uint64
 	localPublishRejections atomic.Uint64
+	unackedTimeouts        atomic.Uint64
 }
 
 func NewStats() *Stats {
@@ -145,3 +146,9 @@ func (s *Stats) GetLocalForcedDisconnects() uint64 {
 	return s.localForcedDisconnects.Load()
 }
 func (s *Stats) GetUptime() time.Duration { return time.Since(s.startTime) }
+
+// IncrementUnackedTimeouts counts channels closed for an overdue acknowledgement.
+func (s *Stats) IncrementUnackedTimeouts() { s.unackedTimeouts.Add(1) }
+
+// GetUnackedTimeouts returns how many channels were closed for an overdue acknowledgement.
+func (s *Stats) GetUnackedTimeouts() uint64 { return s.unackedTimeouts.Load() }
