@@ -150,6 +150,7 @@ type Broker struct {
 	rateLimiter   broker.RateLimiter            // nil if rate limiting disabled
 	eventHook     broker.EventHook              // nil if no event hooks configured
 	overload      atomic.Pointer[OverloadGuard] // nil if no memory watermark configured
+	traces        traceRegistry                 // clients whose packets are logged
 	stopCh        chan struct{}
 	shuttingDown  atomic.Bool
 	closed        atomic.Bool

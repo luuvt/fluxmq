@@ -137,6 +137,8 @@ server:
   shutdown_timeout: "30s"
   memory_high_watermark: 0       # fraction of GOMEMLIMIT; above it new MQTT CONNECTs are refused (0 = off)
   memory_low_watermark: 0        # refusals stop below this fraction (0 = high - 0.1)
+  metrics_prometheus: false      # serve Prometheus /metrics on health_addr
+  pprof_addr: ""                 # /debug/pprof listener, e.g. 127.0.0.1:6060 (empty = off)
 ```
 
 ### Listener Fields
@@ -171,6 +173,8 @@ These apply to listener blocks (for example `server.mqtt.tcp.v3`, `server.mqtt.w
 | `shutdown_timeout`       | `30s`            | Graceful server shutdown timeout.                                 |
 | `memory_high_watermark`  | `0`              | Fraction of `GOMEMLIMIT` above which new MQTT CONNECTs get CONNACK server unavailable (v3) / server busy (v5). Connected clients are untouched. `0` disables; also off when `GOMEMLIMIT` is unset. |
 | `memory_low_watermark`   | `0`              | Fraction below which connections are accepted again. `0` = high − 0.1. |
+| `metrics_prometheus`     | `false`          | Serve `/metrics` (Prometheus text format) on `health_addr`: MQTT counters, sessions, drops and overflows (QoS 0 and QoS 1/2 drops, pending-queue deferrals, offline queue evictions, slow-consumer disconnects), memory watermark state; cluster membership and per raft group state, term, commit/applied index and FSM backlog; AMQP 0.9.1 connections, channels, consumers, unacked and pending deliveries; per-queue head/tail/messages, per-group lag/committed/pending/consumers and consumer-group operation counters (claim, steal, ack, nack, reject, dead-letter); plus Go runtime and process metrics. Read at scrape time; independent of OTLP. |
+| `pprof_addr`             | `""`             | Address of a separate `/debug/pprof` listener. Empty disables it. Use a loopback address and `kubectl port-forward`. |
 
 ### TLS / DTLS Settings
 

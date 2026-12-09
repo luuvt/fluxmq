@@ -644,6 +644,22 @@ func TestDuplicateBindsMatchTheListenersStartupOpens(t *testing.T) {
 		require.Error(t, cfg.validateNoDuplicateBinds())
 	})
 
+	t.Run("pprof listener conflicts", func(t *testing.T) {
+		cfg := Default()
+		cfg.Server.PprofAddr = cfg.Server.AdminAPIAddr
+
+		err := cfg.validateNoDuplicateBinds()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "server.pprof_addr")
+	})
+
+	t.Run("pprof off reserves nothing", func(t *testing.T) {
+		cfg := Default()
+		cfg.Server.PprofAddr = ""
+
+		require.NoError(t, cfg.validateNoDuplicateBinds())
+	})
+
 	for _, alias := range []string{"internal", "service"} {
 		t.Run("alias "+alias+" is checked", func(t *testing.T) {
 			cfg := Default()

@@ -73,6 +73,7 @@ func New(config Config, broker *mqttbroker.Broker, amqp *amqpbroker.Broker, cl c
 	mux.HandleFunc("/api/v1/cluster", s.handleCluster)
 	mux.HandleFunc("/api/v1/overview", s.handleOverview)
 	mux.HandleFunc("/api/v1/reload", s.handleReload)
+	mux.HandleFunc("/api/v1/trace", s.handleTrace)
 
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

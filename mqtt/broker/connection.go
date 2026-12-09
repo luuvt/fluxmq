@@ -31,6 +31,11 @@ func (c *cancelOnCloseConnection) SlowConsumer() bool {
 	return core.SlowConsumer(c.Connection)
 }
 
+// SetTracer reaches the wrapped connection.
+func (c *cancelOnCloseConnection) SetTracer(t core.PacketTracer) {
+	core.SetTracer(c.Connection, t)
+}
+
 func (c *cancelOnCloseConnection) Close() error {
 	c.cancel()
 	return c.Connection.Close()

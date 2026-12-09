@@ -122,6 +122,8 @@ type connection struct {
 	dequeued     atomic.Uint64 // data packets taken by the send loop
 	slowConsumer atomic.Bool   // closed because the send queue stayed full past slowTimeout
 
+	tracer atomic.Pointer[PacketTracer] // set while an operator traces this client
+
 	lastActivity atomic.Int64 // UnixNano timestamp; updated lock-free by Touch()
 
 	onDisconnect func(graceful bool)
@@ -342,6 +344,7 @@ func (c *connection) ReadPacket() (packets.ControlPacket, error) {
 	}
 
 	c.reader = c.conn
+	c.trace(true, pkt)
 
 	return pkt, nil
 }
@@ -463,6 +466,7 @@ func (c *connection) writeSync(pkt packets.ControlPacket, onSent func()) error {
 		pkt.Release()
 		return net.ErrClosed
 	}
+	c.trace(false, pkt)
 	err := pkt.Pack(c.sock)
 	c.sendMu.Unlock()
 	pkt.Release()
@@ -651,6 +655,7 @@ func (c *connection) doPack(w *bufio.Writer, item sendItem, pending *[]func()) b
 		// itself can write to the socket when the buffer fills.
 		_ = c.Close()
 	}
+	c.trace(false, item.pkt)
 	if err := item.pkt.Pack(w); err != nil {
 		item.pkt.Release()
 		c.markClosed()

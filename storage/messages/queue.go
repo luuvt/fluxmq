@@ -5,6 +5,7 @@ package messages
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"github.com/absmach/fluxmq/message"
 )
@@ -80,6 +81,14 @@ func (q *queue) popLocked() *message.Envelope {
 	return msg
 }
 
+// Offline queue overflow, process-wide: these queues back MQTT sessions only.
+var offlineEvicted, offlineRejected atomic.Uint64
+
+// OfflineOverflow returns messages evicted from and refused by full offline queues.
+func OfflineOverflow() (evicted, rejected uint64) {
+	return offlineEvicted.Load(), offlineRejected.Load()
+}
+
 // Enqueue adds a message to the queue.
 // If the queue is at capacity, the oldest messages are evicted (or ErrQueueFull with the reject policy).
 func (q *queue) Enqueue(msg *message.Envelope) error {
@@ -88,9 +97,11 @@ func (q *queue) Enqueue(msg *message.Envelope) error {
 
 	size := queuedSize(msg)
 	if q.fullFor(size) && !q.evictOnFull {
+		offlineRejected.Add(1)
 		return ErrQueueFull
 	}
 	for q.fullFor(size) {
+		offlineEvicted.Add(1)
 		message.Release(q.popLocked())
 	}
 

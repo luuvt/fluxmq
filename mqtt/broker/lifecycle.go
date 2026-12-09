@@ -34,6 +34,7 @@ func (b *Broker) runSession(ctx context.Context, handler protocolHandler, s *ses
 	// This replaces holding a lock across handler work, so a blocked write on a
 	// stalled old connection never prevents a takeover.
 	cc := newConnCtx(ctx, s, conn, epoch)
+	b.traceConnection(s.ID, conn)
 
 	lastActivity := time.Now()
 	lastRetryCheck := time.Now()
