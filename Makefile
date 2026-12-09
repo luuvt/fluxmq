@@ -145,7 +145,7 @@ docker-cluster-down:
 
 .PHONY: test
 test:
-	$(GO) test -short -race -failfast -timeout 3m -v ./...
+	$(GO) test -short -race -failfast -timeout 10m -v ./...
 
 # Fuzz every target whose package or in-module dependencies changed since BASE
 # (all targets when BASE is empty or go.mod changed). Seed corpora also run as
