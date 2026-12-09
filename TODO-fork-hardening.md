@@ -234,6 +234,17 @@ testvm: RAM broker phẳng, consumer bị chặn/đóng đúng cấu hình, các
 (node1 09-28). Firmware loa giữ kết nối lâu, ít traffic → đa phần RAM là chi phí "giữ chỗ".
 
 **Việc.**
+- [x] **12-09 đo 100K conn trên 1 node** (4d41c81, không cluster/etcd, TCP thường như sau nginx, host network,
+      testvm 8 CPU, script `~/work/b100k.sh`): kết nối hết 112 s, 0 lỗi.
+      | | heap_inuse | RSS | goroutine | CPU |
+      |---|---|---|---|---|
+      | idle (keepalive 60 s) | 1,1 GB = 11 KB/conn | 3,0 GB = 30,7 KB/conn | 200K (2/conn) | 75% 1 core |
+      | báo cáo 30 s (~2,3–3,3K tin/s, puback p50 1 ms, p99 130 ms) | 1,1–1,5 GB | 4,1 GB = 39,7 KB/conn | 200K | 88% 1 core |
+      Heap sống sau GC 621 MB = 6,2 KB/conn: NewConnection 107 MB, session.New 83, badger arena 83,
+      AddSubscription 49 + trie 51, sendQueue 60. RSS ≈ 2,5× heap → phần lớn là stack 2 goroutine/conn
+      (reader chờ read + sendLoop) → gộp goroutine/keepalive là đòn bẩy lớn nhất. CPU idle ≈ 0,75 core/100K
+      (PINGREQ ~1,7K/s + timer deadline). Ngoại suy 1 node: 500K ≈ 15–20 GB RSS, ~4 core idle.
+      Cụm (etcd) đắt hơn: trước đây ~51 KB heap/conn qua nginx 3 node.
 - [ ] Đo trước, sửa sau: bench 10K/20K conn idle trên testvm (CPU `host`), `pprof heap` + `inuse_space`
       theo hàm, chia: bộ đệm đọc/ghi, goroutine stack, session struct, subscription trie, queue state.
       Ghi bảng kết quả vào mục này.
