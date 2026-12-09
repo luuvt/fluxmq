@@ -1658,6 +1658,10 @@ func (c *EtcdCluster) AddSubscription(ctx context.Context, clientID, filter stri
 		replaced := false
 		for i, s := range subs {
 			if s.Filter == filter {
+				if sameSubscription(s, newSub) {
+					// A device re-subscribing on reconnect writes nothing.
+					return nil
+				}
 				subs[i] = newSub
 				replaced = true
 				break
@@ -1690,6 +1694,11 @@ func (c *EtcdCluster) AddSubscription(ctx context.Context, clientID, filter stri
 			return nil
 		}
 	}
+}
+
+func sameSubscription(a, b storage.Subscription) bool {
+	return a.ClientID == b.ClientID && a.Filter == b.Filter && a.QoS == b.QoS && a.Options == b.Options &&
+		a.SubscriptionID == nil && b.SubscriptionID == nil
 }
 
 // RemoveSubscription removes a subscription from the cluster store.

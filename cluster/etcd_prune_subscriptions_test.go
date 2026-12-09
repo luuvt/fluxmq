@@ -94,3 +94,40 @@ func TestPruneSubscriptionEntries_KeepsEntryChangedAfterListing(t *testing.T) {
 		require.Len(t, subs, want, id)
 	}
 }
+
+// Re-subscribing with identical options must not write to etcd: devices do it
+// on every reconnect.
+func TestAddSubscription_UnchangedDoesNotWrite(t *testing.T) {
+	c := newSingleNodeEtcdCluster(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	key := subscriptionsPrefix + "dev"
+	rev := func() int64 {
+		resp, err := c.client.Get(ctx, key)
+		require.NoError(t, err)
+		require.Len(t, resp.Kvs, 1)
+		return resp.Kvs[0].ModRevision
+	}
+	opts := storage.SubscribeOptions{NoLocal: true, ConsumerGroup: "g"}
+
+	require.NoError(t, c.AddSubscription(ctx, "dev", "m/#", 1, opts))
+	first := rev()
+	require.NoError(t, c.AddSubscription(ctx, "dev", "m/#", 1, opts))
+	require.Equal(t, first, rev(), "identical re-subscribe wrote to etcd")
+
+	require.NoError(t, c.AddSubscription(ctx, "dev", "m/#", 0, opts))
+	changedQoS := rev()
+	require.Greater(t, changedQoS, first, "QoS change was not written")
+
+	opts.ConsumerGroup = "h"
+	require.NoError(t, c.AddSubscription(ctx, "dev", "m/#", 0, opts))
+	require.Greater(t, rev(), changedQoS, "options change was not written")
+
+	require.NoError(t, c.AddSubscription(ctx, "dev", "n/#", 0, opts))
+	subs, err := c.GetSubscriptionsForClient(ctx, "dev")
+	require.NoError(t, err)
+	require.Len(t, subs, 2)
+	require.Equal(t, byte(0), subs[0].QoS)
+	require.Equal(t, "h", subs[0].Options.ConsumerGroup)
+}
