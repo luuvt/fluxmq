@@ -1,0 +1,33 @@
+# Three-node cluster for the chaos scripts. Data lives in named volumes, so
+# swapping IMAGE on one node keeps its data, as a rolling upgrade does.
+name: fluxmq-chaos
+services:
+  node1: &node
+    image: ${IMAGE:?set IMAGE}
+    user: "0"
+    command: ["-config", "/etc/fluxmq/config.yaml"]
+    volumes:
+      - ./config/node1.yaml:/etc/fluxmq/config.yaml:ro
+      - d1:/tmp/fluxmq
+    networks: {chaos: {ipv4_address: 172.27.0.11}}
+    ports: ["51672:5682", "51072:8082"]
+  node2:
+    <<: *node
+    volumes:
+      - ./config/node2.yaml:/etc/fluxmq/config.yaml:ro
+      - d2:/tmp/fluxmq
+    networks: {chaos: {ipv4_address: 172.27.0.12}}
+    ports: ["52672:5682", "52072:8082"]
+  node3:
+    <<: *node
+    volumes:
+      - ./config/node3.yaml:/etc/fluxmq/config.yaml:ro
+      - d3:/tmp/fluxmq
+    networks: {chaos: {ipv4_address: 172.27.0.13}}
+    ports: ["53672:5682", "53072:8082"]
+volumes: {d1: {}, d2: {}, d3: {}}
+networks:
+  chaos:
+    ipam:
+      config:
+        - subnet: 172.27.0.0/24
