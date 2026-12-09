@@ -820,6 +820,13 @@ func (s *Session) State() State {
 	return s.state
 }
 
+// ConnectedAt returns when the current or last connection was established.
+func (s *Session) ConnectedAt() time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.connectedAt
+}
+
 // IsConnected returns true if the session has an active connection.
 func (s *Session) IsConnected() bool {
 	s.mu.RLock()

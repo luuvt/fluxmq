@@ -1522,6 +1522,23 @@ func main() {
 		}()
 	}
 
+	if cfg.Cluster.Enabled && cfg.Cluster.Rebalance.Enabled {
+		if lr, ok := cl.(broker.LoadReporter); ok {
+			rb := cfg.Cluster.Rebalance
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				b.RunRebalancer(ctx, lr, broker.RebalanceConfig{
+					Interval: rb.Interval, Tolerance: rb.Tolerance, Rate: rb.Rate,
+					MaxPerRound: rb.MaxPerRound, MinConnectionAge: rb.MinConnectionAge,
+				})
+			}()
+			slog.Info("MQTT connection rebalancer enabled", "interval", rb.Interval, "tolerance", rb.Tolerance, "rate", rb.Rate)
+		} else {
+			slog.Warn("cluster.rebalance has no effect: the cluster does not report node load")
+		}
+	}
+
 	// Initialize config reload manager.
 	reloadManager := reload.New(
 		*configFile, cfg,

@@ -33,6 +33,15 @@ type OwnershipChange struct {
 }
 
 // NodeInfo contains information about a cluster node.
+// NodeLoad is one member's MQTT connection count as it last reported it.
+// ReportedAt is zero until the member reports.
+type NodeLoad struct {
+	ID         string
+	Healthy    bool
+	Conns      int
+	ReportedAt time.Time
+}
+
 type NodeInfo struct {
 	ID      string
 	Address string // Inter-broker transport address

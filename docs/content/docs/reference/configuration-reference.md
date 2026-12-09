@@ -615,6 +615,34 @@ Implementation notes:
 - FluxMQ supports multiple Raft replication groups; queues choose group via `queues[].replication.group`.
 - Group membership comes from peer configuration. `replication_factor` and `min_in_sync_replicas` are validated and used by policy logic, but do not replace Raft quorum mechanics.
 
+### `cluster.rebalance`
+
+Spreads MQTT connections across nodes. After a rolling restart the last node
+to come back holds no clients, because clients only move when they reconnect.
+With rebalancing on, each node reports its connected MQTT clients in its etcd
+node metadata every `interval`. A node above `average × (1 + tolerance)` then
+sends some clients `DISCONNECT` with reason `0x9C` (use another server),
+while another node sits below `average × (1 − tolerance)`. The load balancer
+in front of the cluster, for example `least_conn`, places the reconnects.
+
+| Field                | Default | Notes                                                           |
+| -------------------- | ------- | --------------------------------------------------------------- |
+| `enabled`            | `false` | Off unless set.                                                 |
+| `interval`           | `30s`   | Load report and decision period (`>= 5s`).                      |
+| `tolerance`          | `0.2`   | Allowed deviation from the average, between 0 and 1.            |
+| `rate`               | `20`    | Disconnects per second while shedding.                          |
+| `max_per_round`      | `300`   | Disconnects per interval at most, also capped at `rate × interval`. |
+| `min_connection_age` | `2m`    | Connections younger than this are never moved.                  |
+
+The node acts only on a complete view: every member must be healthy and must
+have reported within the last 3 intervals. Peer reports can be up to an
+interval old, so a node sheds only when two consecutive rounds see the
+imbalance; that keeps a burst of connects from looking like one. After a shed
+it waits for two more rounds of fresh reports. Each shed goes at most down to
+the average. A moved client is disconnected cleanly, so its Will is not published.
+MQTT 3.1.1 clients see a plain close. Moves are counted in
+`fluxmq_mqtt_rebalance_disconnects_total`.
+
 ## Blocking Hooks
 
 ```yaml
