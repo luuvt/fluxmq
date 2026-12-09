@@ -491,9 +491,11 @@ của etcd mà không cần dựng 1M conn.
 Mỗi lần merge upstream absmach/fluxmq: ghi lại mục nào ở đây upstream đã làm (tránh làm trùng), và
 mục nào fork làm nên gửi PR ngược (metrics Prometheus, trần unacked là ứng viên tốt).
 
+- 12-09: PR #27 merge upstream đến b4f348c7a (#712–#722; auth callout thêm connection/protocol, topic giữ nguyên). 71 gói PASS.
+
 ## Test chập chờn đã biết
 
-- [ ] `tests/faults TestCrossNodeExchangeNeverStalls`: fail ~10% dưới `-race` (gốc 4d41c8165 5/40, sau
+- [x] (PR #26, 40/40 PASS) `tests/faults TestCrossNodeExchangeNeverStalls`: fail ~10% dưới `-race` (gốc 4d41c8165 5/40, sau
       #25 4/~38), luôn mất các tin ĐẦU → route đăng ký lan sang node khác qua etcd watch (bất đồng bộ),
       test gửi ngay sau SUBACK. Sửa test: chờ route có ở node kia (vd publish thử tới khi nhận) rồi mới đo.
       Hành vi cụm (SUBACK trước khi node khác biết route) giống EMQX, không coi là bug.
