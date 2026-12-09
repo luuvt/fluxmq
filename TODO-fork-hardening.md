@@ -266,8 +266,10 @@ commit message.
 ở 0af40d6); lỗi "giao cho consumer đang tắt" (c8f0155) từng làm mất message. Hiện kiểm bằng tay t13/t30.
 
 **Việc.**
-- [ ] Commit cursor dày hơn/theo lô thời gian (vd mỗi 200 ms hoặc 100 ack) thay vì chỉ ở mốc hiện tại;
-      đo số trùng t13 trước/sau.
+- [x] ~~Commit cursor dày hơn~~ — **12-09: không cần.** Auto-commit ghi `cursor` (vị trí giao) ra file
+      mỗi lần giao, restart đọc `cursor`; `committed` (5 s/lần) chỉ dùng cho lag + mốc xoá log. Group ack
+      tay cập nhật `committed` mỗi ack. Đo (runner GitHub, PR #23): node-restart 5 vòng + rolling
+      d3ec6e4→main: trùng 0, mất 0 ở mọi consumer.
 - [x] ~~Queue replicated giao lại hết khi reconnect~~ — **12-08: KHÔNG phải bug broker, do test dựng
       sai.** Queue `replication` trong t13/t30/tbr không có trong config → tự tạo khi publish = **classic,
       không replicate** (GetQueueInfo: chỉ node2 có dữ liệu, node1 "queue not found"). fqtest sub không
@@ -280,8 +282,10 @@ commit message.
 - [~] Đưa t13/t30/tbr vào repo `tests/chaos/` (12-08, PR #16 — chạy testvm 12-08: node-restart, rolling-upgrade rb→p13b, upgrade-rollback 0af40d6⇄p13b đều PASS, mất 0 trùng 0):
       `rolling-upgrade.sh`, `node-restart.sh`, `upgrade-rollback.sh`, `check.py` (mất = 0 → FAIL),
       `make chaos [CHAOS_OLD=]`. Ngưỡng trùng: đặt sau khi có số đo với queue đúng.
-- [ ] CI fork: job thủ công (workflow_dispatch) hoặc chạy đêm trên self-hosted runner testvm cho
-      `tests/chaos/` — gate trước khi tag bản release.
+- [~] CI fork: PR #23 (12-09, chưa merge) `.github/workflows/chaos.yml` trên runner GitHub-hosted (không
+      self-hosted: repo public) — hằng đêm 01:00 +07, workflow_dispatch, PR đụng tests/chaos; bản cũ =
+      biến repo `CHAOS_OLD_REF` (mặc định d3ec6e4, đổi sau mỗi lần deploy prod). Lần chạy đầu PASS ~35 phút.
+      Gate trước tag: `gh run list --workflow chaos.yml --commit <sha>`.
 - [~] MQTT persistent session khi chuyển node (12-08, PR #19, ĐÃ merge 12-09): takeover trả
       `session_present=0` và inflight QoS1/2 chưa ack **kẹt mãi** (main: không gửi lại sau 150 s; sửa: DUP
       sau 0,01 s). Gốc: handler dùng `!isNew` thay `claim.continuesSession`; inflight khôi phục có
