@@ -85,7 +85,8 @@ cluster:
       node2: "127.0.0.1:7949"
       node3: "127.0.0.1:7950"
     route_batch_max_size: 256
-    route_batch_max_delay: 50ms
+    route_batch_max_delay: 5ms
+    route_batch_flush_when_idle: true
     route_batch_flush_workers: 8
     route_publish_timeout: 15s
 

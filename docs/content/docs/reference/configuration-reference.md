@@ -480,6 +480,7 @@ cluster:
     route_batch_max_size: 256
     route_batch_max_delay: "5ms"
     route_batch_flush_workers: 4
+    route_batch_flush_when_idle: false
     route_publish_timeout: "15s"
     tls_enabled: false
     tls_cert_file: ""
@@ -542,6 +543,7 @@ cluster:
 | `route_batch_max_size`      | `256`          | Flush batch after this many queued messages (`>= 0`).         |
 | `route_batch_max_delay`     | `5ms`          | Flush partial batch after this delay (`>= 0`).                |
 | `route_batch_flush_workers` | `4`            | Concurrent flush workers per remote node (`>= 0`).            |
+| `route_batch_flush_when_idle` | `false`      | Send at once when no batch to that node is in flight; see below. |
 | `route_publish_timeout`     | `15s`          | Max time for cross-node publish operation (`0` uses default). |
 | `tls_enabled`               | `false`        | Enables mTLS/TLS for transport gRPC channel.                  |
 | `tls_cert_file`             | `""`           | Required when `tls_enabled=true`.                             |
@@ -595,7 +597,16 @@ The gRPC transport batches outbound messages per remote node before flushing the
 | `route_batch_max_size`      | `256`   | Maximum number of messages collected before flush. |
 | `route_batch_max_delay`     | `5ms`   | Maximum wait before flushing partial batch.        |
 | `route_batch_flush_workers` | `4`     | Concurrent flush goroutines per remote node.       |
+| `route_batch_flush_when_idle` | `false` | Skip the delay while no batch to the node is in flight. |
 | `route_publish_timeout`     | `15s`   | Maximum time for cross-cluster publish completion. |
+
+A client that publishes one message at a time and waits for its confirm or
+PUBACK never fills a batch, so with `route_batch_flush_when_idle: false` each
+message to a subscriber on another node waits the full `route_batch_max_delay`:
+at `50ms` that caps such a client near 20 messages per second. With `true`,
+a batch leaves as soon as nothing to that node is in flight, so the wait is
+one round trip, and messages that arrive while a batch is being sent still
+form the next one.
 
 ### Raft Behavior (What The Knobs Mean)
 
