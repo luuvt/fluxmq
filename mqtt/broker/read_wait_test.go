@@ -194,3 +194,36 @@ func TestIdleReaderRetriesUnackedQoS1(t *testing.T) {
 		return s != nil && !s.HasInflight()
 	}, 2*time.Second, 20*time.Millisecond)
 }
+
+func TestShutdownPacesDisconnects(t *testing.T) {
+	b := NewBroker(memory.New(), cluster.NewNoopCluster("n1"))
+	t.Cleanup(func() { b.Close() })
+	b.drainMinRate = 2
+	clients := []*rwClient{dialRW(t, b, "pace-1", 0), dialRW(t, b, "pace-2", 0), dialRW(t, b, "pace-3", 0), dialRW(t, b, "pace-4", 0)}
+
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() { done <- b.Shutdown(context.Background(), 30*time.Second) }()
+
+	closed := make(chan time.Duration, len(clients))
+	for _, c := range clients {
+		go func() { c.readClosed(t, 5*time.Second); closed <- time.Since(start) }()
+	}
+	var first, last time.Duration
+	for i := range clients {
+		d := <-closed
+		if i == 0 {
+			first = d
+		}
+		last = d
+	}
+	// 4 sessions at 2/s: released 500 ms apart.
+	assert.GreaterOrEqual(t, last-first, time.Second, "disconnects were not paced")
+	assert.Less(t, last, 4*time.Second)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Shutdown did not finish after the paced drain")
+	}
+}
