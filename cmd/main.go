@@ -33,6 +33,7 @@ import (
 	"github.com/absmach/fluxmq/config"
 	"github.com/absmach/fluxmq/internal/dataformat"
 	"github.com/absmach/fluxmq/internal/httpclient"
+	"github.com/absmach/fluxmq/internal/memlimit"
 	"github.com/absmach/fluxmq/internal/wiring"
 	logStorage "github.com/absmach/fluxmq/logstorage"
 	"github.com/absmach/fluxmq/message"
@@ -500,6 +501,13 @@ func main() {
 
 	logger := slog.New(handler).With("local_node_id", nodeID)
 	slog.SetDefault(logger)
+
+	// Without GOMEMLIMIT the memory watermark stays off and GC ignores the container limit.
+	if applied, cg, err := memlimit.Apply(memlimit.DefaultRatio); err == nil && applied > 0 {
+		logger.Info("memory limit set from cgroup", "cgroup_bytes", cg, "limit_bytes", applied)
+	} else if err != nil && !memlimit.IsNoLimit(err) {
+		logger.Warn("memory limit not derived from cgroup", "error", err)
+	}
 
 	localPrincipalStore, err := localauth.New(cfg.Auth.LocalPrincipals)
 	if err != nil {
