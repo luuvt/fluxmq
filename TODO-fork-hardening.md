@@ -356,7 +356,7 @@ không nhận lại client nào cho tới khi node khác restart (client không 
 - [x] Health `/livez` + `/readyz` (PR #10). Prod đang dùng `/ready` cho cả liveness → đổi khi deploy.
 - [x] Cân bằng lại kết nối: `cluster.rebalance` (PR #11, mặc định tắt). testvm: node restart từ 0 lên
       819/1091/1090 sau 2 vòng, 0 lỗi thiết bị.
-- [~] Drain khi SIGTERM (trong `terminationGracePeriodSeconds 30`) — PR #34 (12-10): bước 3 giãn nhịp ngắt trong drain_timeout/2, ≥1000/s (≤1000 kết nối như cũ); bước 1/2/4 chưa làm:
+- [~] Drain khi SIGTERM (trong `terminationGracePeriodSeconds 30`) — PR #34 (12-10): bước 3 giãn nhịp ngắt trong drain_timeout/2, ≥1000/s (≤1000 kết nối như cũ); bước 1/2/4 chưa làm (12-10: hoãn — listener đã đóng ngay khi SIGTERM, nginx gọi thẳng DNS pod nên readiness vô tác dụng; làm bước 1 khi chuyển HAProxy có health check, bước 2 khi ≥10K loa):
   1. ngừng nhận kết nối mới, báo readiness = false;
   2. chuyển quyền sở hữu consumer group/raft leader sang node khác (leadership transfer);
   3. MQTT 5: gửi DISCONNECT reason 0x9C (use another server) / 0x8B (server shutting down);
