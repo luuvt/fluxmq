@@ -1,4 +1,6 @@
 server:
+  # Default is loopback since #745; the chaos checks read the admin API from the host.
+  admin_api_addr: ":8082"
   mqtt:
     tcp:
       v3:
