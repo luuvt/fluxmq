@@ -18,7 +18,7 @@ FluxMQ supports multiple protocols and transports. Each protocol adapter transla
 | **AMQP 0.9.1** | TCP            | `$queue/` routing key or exchange bindings | `basic.consume`                    | Yes (`basic.ack/nack/reject`)     |
 | **AMQP 1.0**   | TCP            | Link to `$queue/` address                  | Link from `$queue/` address        | Yes (dispositions)                |
 | **HTTP**       | HTTP POST      | `/publish` endpoint                        | No                                 | No                                |
-| **CoAP**       | UDP            | CoAP POST                                  | No                                 | No                                |
+| **CoAP**       | UDP, DTLS      | CoAP POST                                  | No                                 | No                                |
 
 Protocol listeners are configured under `server.*` in the YAML config. See [Server configuration](/configuration/server).
 
@@ -58,6 +58,8 @@ See [MQTT client](/clients/mqtt) for usage examples.
 
 Clients must re-declare exchanges and bindings on every new connection. If your application depends on exchanges being shared across connections, use direct `$queue/` routing keys with the default exchange instead.
 
+Binding a queue requires permission to publish to it, by name or as `$queue/<queue>`. So does redeclaring an existing queue with different settings, since that changes the queue for everyone. Without it the channel is closed with `ACCESS_REFUSED`.
+
 See [Durable Queues — AMQP 0.9.1](/messaging/durable-queues#amqp-091) for full details.
 
 ## AMQP 1.0
@@ -84,8 +86,12 @@ See [HTTP client](/clients/http) for usage.
 
 ## CoAP Bridge
 
-- Publish-only: CoAP POST to topic path
-- No subscription or acknowledgment support
+- Publish: CoAP POST to a topic path
+- Subscribe: CoAP Observe (RFC 7641) on a topic filter; notifications are confirmable
+- GET on a topic returns its retained message
+- No queue consumption or acknowledgment support
+
+See [CoAP client](/clients/coap) for usage.
 
 ## Learn More
 
