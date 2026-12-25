@@ -1785,10 +1785,30 @@ func sameSubscription(a, b storage.Subscription) bool {
 		a.SubscriptionID == nil && b.SubscriptionID == nil
 }
 
+// AddEphemeralSubscription writes clientID's only subscription under this
+// node's session lease, replacing any it had. etcd drops it with the lease
+// when the node dies, and the node writes it again when it renews a lost
+// lease, as it does its queue consumers.
+func (c *EtcdCluster) AddEphemeralSubscription(ctx context.Context, clientID, filter string, qos byte, opts storage.SubscribeOptions) error {
+	data, err := json.Marshal([]storage.Subscription{{
+		ClientID: clientID,
+		Filter:   filter,
+		QoS:      qos,
+		Options:  opts,
+	}})
+	if err != nil {
+		return fmt.Errorf("failed to marshal subscriptions: %w", err)
+	}
+	return c.putWithSessionLease(ctx, subscriptionsPrefix+clientID, string(data))
+}
+
 // RemoveSubscription removes a subscription from the cluster store.
 // Uses read-modify-write with CAS. Deletes the key if no subscriptions remain.
 func (c *EtcdCluster) RemoveSubscription(ctx context.Context, clientID, filter string) error {
 	key := subscriptionsPrefix + clientID
+	// An ephemeral subscription is a client's only one, so removing it
+	// empties the key; untrack it first so lease recovery does not restore it.
+	c.untrackLeasedKey(key)
 
 	for {
 		resp, err := c.client.Get(ctx, key)
@@ -1847,6 +1867,7 @@ func (c *EtcdCluster) RemoveSubscription(ctx context.Context, clientID, filter s
 // RemoveAllSubscriptions removes all subscriptions for a client in a single DELETE.
 func (c *EtcdCluster) RemoveAllSubscriptions(ctx context.Context, clientID string) error {
 	key := subscriptionsPrefix + clientID
+	c.untrackLeasedKey(key)
 	_, err := c.client.Delete(ctx, key)
 	return err
 }
@@ -2754,6 +2775,7 @@ func (c *EtcdCluster) loadQueueConsumerCache() error {
 		groupConsumers[cacheKey] = infoPtr
 	}
 
+	loaded := len(freshAll) // the map is shared once it is installed
 	c.queueConsumersCacheMu.Lock()
 	c.queueConsumersAll = freshAll
 	c.queueConsumersByQueue = freshByQueue
@@ -2761,7 +2783,7 @@ func (c *EtcdCluster) loadQueueConsumerCache() error {
 	c.queueConsumersCacheRev = resp.Header.Revision
 	c.queueConsumersCacheMu.Unlock()
 
-	c.logger.Info("loaded queue consumers into cache", slog.Int("cache_len", len(freshAll)))
+	c.logger.Info("loaded queue consumers into cache", slog.Int("cache_len", loaded))
 	return nil
 }
 
@@ -2974,19 +2996,20 @@ func (c *EtcdCluster) loadSessionOwnerCache() error {
 		fresh[clientID] = string(kv.Value)
 	}
 
+	loaded := len(fresh) // the map is shared once it is installed
 	c.ownerCacheMu.Lock()
 	prevSize := len(c.ownerCache)
 	c.ownerCache = fresh
 	c.ownerCacheRev = resp.Header.Revision
 	c.ownerCacheMu.Unlock()
 
-	if staleRemoved := prevSize - len(fresh); staleRemoved > 0 {
+	if staleRemoved := prevSize - loaded; staleRemoved > 0 {
 		c.logger.Info("session owner cache reconciled",
 			slog.Int("prev_size", prevSize),
-			slog.Int("new_size", len(fresh)),
+			slog.Int("new_size", loaded),
 			slog.Int("stale_removed", staleRemoved))
 	} else {
-		c.logger.Info("loaded session owners into cache", slog.Int("cache_len", len(fresh)))
+		c.logger.Info("loaded session owners into cache", slog.Int("cache_len", loaded))
 	}
 	return nil
 }
@@ -3301,6 +3324,7 @@ func (c *EtcdCluster) loadSubscriptionCache() error {
 		}
 	}
 
+	loaded := len(fresh) // the map is shared once it is installed
 	c.subCacheMu.Lock()
 	prevSize := len(c.subCache)
 	c.subCache = fresh
@@ -3310,13 +3334,13 @@ func (c *EtcdCluster) loadSubscriptionCache() error {
 	c.sharedSubCount.Store(freshShared)
 	c.subCacheMu.Unlock()
 
-	if staleRemoved := prevSize - len(fresh); staleRemoved > 0 {
+	if staleRemoved := prevSize - loaded; staleRemoved > 0 {
 		c.logger.Info("subscription cache reconciled",
 			slog.Int("prev_size", prevSize),
-			slog.Int("new_size", len(fresh)),
+			slog.Int("new_size", loaded),
 			slog.Int("stale_removed", staleRemoved))
 	} else {
-		c.logger.Info("loaded subscriptions into cache", slog.Int("cache_len", len(fresh)))
+		c.logger.Info("loaded subscriptions into cache", slog.Int("cache_len", loaded))
 	}
 	return nil
 }
