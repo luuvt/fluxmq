@@ -142,8 +142,9 @@ func (m *Metrics) RecordPoisonWithoutDLQ() {
 // often capture was lossy. Capture runs off the publish path and never fails the
 // publish, so this and CaptureDropped are the only signals it has.
 //
-// One case is coarser: when the matching queues cannot be resolved at all, the
-// set of queues that would have matched is unknown, so it counts once.
+// Two cases are coarser: when the envelope is invalid, or the matching queues
+// cannot be resolved at all, the set of queues that would have matched is
+// unknown, so each counts once.
 func (m *Metrics) RecordCaptureFailure() {
 	atomic.AddUint64(&m.CaptureFailures, 1)
 }

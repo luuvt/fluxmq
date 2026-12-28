@@ -1087,11 +1087,15 @@ func (m *Manager) PublishCommand(ctx context.Context, cmd QueuePublishCommand) e
 // acknowledgement.
 //
 // The returned error therefore reports only what is known before the append is
-// attempted: that the matching queues could not be resolved. An append that
+// attempted: that the envelope is invalid, or that the matching queues could not
+// be resolved. Both also count in queues.capture_failures. An append that
 // fails or is dropped afterwards is reported through queues.capture_failures
 // and queues.capture_dropped, which is the only signal capture has.
 func (m *Manager) PublishToMatchingQueues(ctx context.Context, msg *message.Envelope) error {
 	if err := validateEnvelope(msg); err != nil {
+		// An invalid envelope is stored nowhere while its subscribers still
+		// receive it, so it counts like any other capture loss.
+		m.metrics.RecordCaptureFailure()
 		return err
 	}
 	// A target dropped during resolution loses a message as surely as a failed

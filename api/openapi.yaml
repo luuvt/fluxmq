@@ -794,8 +794,9 @@ components:
             Matching queues a captured publish failed to reach, because the
             append failed or the queue's configuration could not be read. The
             unit is the queue, so a publish missing two of its matching queues
-            counts twice. A resolution failure, where the matching set is
-            unknown, counts once.
+            counts twice. An invalid message, such as one naming an unsupported
+            protocol, or a resolution failure counts once, because the matching
+            set is unknown.
           example: 0
         capture_dropped:
           type: integer
