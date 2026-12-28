@@ -39,6 +39,12 @@ func (d liveDeliverer) Deliver(ctx context.Context, clientID string, msg *messag
 
 func newLiveBroker(t *testing.T) *liveBroker {
 	t.Helper()
+	return newLiveBrokerWithPolicy(t, nil)
+}
+
+// newLiveBrokerWithPolicy is newLiveBroker with a listener policy.
+func newLiveBrokerWithPolicy(t *testing.T, policy *ConnectionPolicy) *liveBroker {
+	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	b := New(nil, logger)
 	store, err := logstorage.NewAdapter(t.TempDir(), logstorage.DefaultAdapterConfig())
@@ -57,7 +63,7 @@ func newLiveBroker(t *testing.T) *liveBroker {
 			if err != nil {
 				return
 			}
-			handlers.Go(func() { b.HandleConnection(ctx, conn) })
+			handlers.Go(func() { b.HandleConnectionWithPolicy(ctx, conn, policy) })
 		}
 	})
 	t.Cleanup(func() {

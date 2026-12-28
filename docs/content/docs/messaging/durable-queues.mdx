@@ -253,7 +253,7 @@ the operator plane. `GET /api/v1/stats` reports two counters under `queues`:
 
 | Counter | Meaning |
 | --- | --- |
-| `capture_failures` | The append was attempted and did not succeed, or the queue's configuration could not be read. Counted per queue, so a publish missing two of its matching queues counts twice. |
+| `capture_failures` | The append was attempted and did not succeed, or the queue's configuration could not be read. Counted per queue, so a publish missing two of its matching queues counts twice. A publish whose metadata is invalid, such as an unsupported origin `protocol` relayed by a trusted service, is stored in no queue and counts once. |
 | `capture_dropped` | The append was never attempted, because the backlog was full or shutdown drained past its deadline. |
 
 They answer different questions. A rising `capture_dropped` means capture cannot

@@ -4166,6 +4166,24 @@ func TestPublishToMatchingQueuesCountsEachLostTarget(t *testing.T) {
 	}
 }
 
+// An invalid envelope reaches no queue, and capture is not allowed to fail the
+// publish, so the counter has to report it.
+func TestPublishToMatchingQueuesCountsInvalidEnvelope(t *testing.T) {
+	logStore := memlog.New()
+	mgr := NewManager(logStore, newMockGroupStore(), nil, DefaultConfig(), nil, nil)
+	ctx := context.Background()
+	require.NoError(t, mgr.CreateQueue(ctx, types.DefaultQueueConfig(testCaptureQueue, "m/#")))
+
+	envelope := publishEnvelope(t, testCapturedTopic, []byte("payload"))
+	envelope.BrokerMeta.Source.Protocol = "batch"
+	require.ErrorIs(t, mgr.PublishToMatchingQueues(ctx, envelope), message.ErrUnsupportedProtocol)
+
+	require.Equal(t, uint64(1), mgr.GetMetrics().CaptureFailures)
+	count, err := logStore.Count(ctx, testCaptureQueue)
+	require.NoError(t, err)
+	require.Zero(t, count)
+}
+
 // flushCapture runs fn with the capture dispatcher live, then drains every job
 // it queued. Stop drains synchronously and waits for its workers, so assertions
 // afterwards see the finished state without polling or sleeping.
